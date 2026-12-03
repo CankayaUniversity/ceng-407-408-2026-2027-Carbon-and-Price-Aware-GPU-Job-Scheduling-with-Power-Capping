@@ -1,14 +1,14 @@
 """
 Build the hourly price + carbon table from the raw EPİAŞ files.
-Method (see notebooks/EPIAS_eda.ipynb)
+Method (see notebooks/EPIAS_eda.ipynb and notebooks/planned_ci_eda.ipynb)
 """
 
 import pandas as pd
 
-from config import RAW_DIR, PROCESSED_DIR, HOURLY_PATH, EMISSION_FACTORS
+from config import RAW_DIR, PROCESSED_DIR, HOURLY_PATH, EMISSION_FACTORS, KGUP_TO_RTGEN
 
 RT_GEN_META = {"date", "hour", "total", "importExport", "fetched_at"}
-REPORT_COLUMNS = ["ptf_try", "gen_licensed_mwh", "gen_unlicensed_mwh", "ci"]
+REPORT_COLUMNS = ["ptf_try", "gen_licensed_mwh", "gen_unlicensed_mwh", "ci", "ci_planned"]
 
 
 def load(name):
@@ -41,7 +41,14 @@ def compute_generation(gen, ul):
     return gen_licensed, gen_unlicensed, emission_t
 
 
-def build_hourly(ptf, gen, ul, index):
+def compute_planned_ci(kgup):
+    """Planned carbon intensity from kgup-v1, over the sources it shares with rt-gen."""
+    src = kgup[list(KGUP_TO_RTGEN.values())]
+    emission_t = (src * pd.Series(EMISSION_FACTORS)[src.columns]).sum(axis=1, min_count=1)
+    return emission_t / src.sum(axis=1, min_count=1)
+
+
+def build_hourly(ptf, gen, ul, kgup, index):
     """Combine price and carbon intensity into one hourly table."""
     gen_licensed, gen_unlicensed, emission_t = compute_generation(gen, ul)
     return pd.DataFrame({
@@ -51,6 +58,7 @@ def build_hourly(ptf, gen, ul, index):
         "gen_unlicensed_mwh": gen_unlicensed,
         "ci": emission_t / (gen_licensed + gen_unlicensed),   # NaN if ren-ul-gen missing
         "ci_licensed_only": emission_t / gen_licensed,
+        "ci_planned": compute_planned_ci(kgup),               # NaN if kgup-v1 missing
         "unlicensed_available": gen_unlicensed.notna(),
     }, index=index)
 
@@ -67,6 +75,7 @@ def report(hourly, gen):
         missing = hourly[col].isna().sum()
         print(f"{col:<20} missing {missing:>5} hours")
     print(f"ci available for {hourly['ci'].notna().mean():.2%} of hours (target > 95%)")
+    print(f"ci_planned available for {hourly['ci_planned'].notna().mean():.2%} of hours")
 
     # info: Ulutaş and Kurt report up to 23 MWh/h mismatch in `total`
     mismatch = (gen["total"] - hourly["gen_licensed_mwh"] - gen["importExport"]).abs().max()
@@ -75,10 +84,11 @@ def report(hourly, gen):
 
 def main():
     ptf, gen, ul = load("ptf"), load("rt-gen"), load("ren-ul-gen")
+    kgup = load("kgup-v1").rename(columns=KGUP_TO_RTGEN)
     check_emission_factors(gen)
     
-    index, (gen, ptf, ul) = align_hourly(gen, ptf, ul)
-    hourly = build_hourly(ptf, gen, ul, index)
+    index, (gen, ptf, ul, kgup) = align_hourly(gen, ptf, ul, kgup)
+    hourly = build_hourly(ptf, gen, ul, kgup, index)
     
     save(hourly)
     report(hourly, gen)

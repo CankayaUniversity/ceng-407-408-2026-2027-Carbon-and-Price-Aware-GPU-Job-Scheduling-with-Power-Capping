@@ -2,7 +2,7 @@
 
 Builds an hourly table of electricity price and grid carbon intensity for Türkiye from EPİAŞ Transparency Platform data.
 
-Current range: 2021-01 to 2026-09
+Current range: 2021-01 to 2026-10
 
 ## Run
 
@@ -35,6 +35,7 @@ Experiments must not use the whole table: fix a date range in the experiment's o
 | `gen_unlicensed_mwh` | MWh | Unlicensed generation (`ren-ul-gen`), mostly solar |
 | `ci` | kgCO₂/kWh | Carbon intensity, unlicensed generation included. **Use this one.** |
 | `ci_licensed_only` | kgCO₂/kWh | Same without unlicensed generation (comparison only) |
+| `ci_planned` | kgCO₂/kWh | Planned `ci` from the KGÜP plan (`kgup-v1`), known the day before. Includes unlicensed solar; slightly cleaner than actual `ci`. Available from 2023-01-01; `kgup-v1` is all zeros before that |
 | `unlicensed_available` | bool | Whether unlicensed data exists for that hour |
 
 ## Method
@@ -45,6 +46,7 @@ Experiments must not use the whole table: fix a date range in the experiment's o
 - Geothermal = 0.58 tCO₂/MWh (measured Turkish value); Ulutaş and Kurt use 0.
 - Unlicensed generation is settlement-based grid injection, a lower bound, so `ci` may be slightly overstated.
 - `ci` is an average, not a marginal, intensity.
+- `ci_planned` uses only the sources in both `kgup-v1` and `rt-gen` (`diger` and the `rt-gen`-only sources, ~0.5% of generation, are left out). See `notebooks/planned_ci_eda.ipynb`.
 
 ## References
 
