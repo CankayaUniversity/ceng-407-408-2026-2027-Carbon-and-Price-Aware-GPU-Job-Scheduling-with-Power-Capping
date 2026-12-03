@@ -89,7 +89,7 @@ Two jobs were run at fixed GPU clocks and at unlocked full speed, three times ea
 |---|---|---|---|
 | 900 MHz | +117% | +17% | −25% |
 | 1200 MHz | +62% | −3% | −28% |
-| 1500 MHz | +29% | −8% | −22% |
+| 1500 MHz | +30% | −8% | −22% |
 | 1800 MHz | +8% | −4% | −8% |
 | full speed | 0 | 0 | 0 |
 
@@ -111,9 +111,10 @@ Three real tasks on the complaint data (see *Task data*), run with `run_tasks.py
 | 1800 MHz | −13% / +11% | −17% / +3% | −14% / +1% |
 | 2100 MHz | −10% / +5% | −11% / +1% | −8% / +1% |
 | full speed (duration) | 184 s | 391 s | 203 s |
+| tokens per job (input / output) | 129,967 / 2,661 | 67,970 / 14,518 | 2,506 / 8,416 |
 
 - Every task uses the least wall energy at 1200–1500 MHz. 900 MHz uses more energy than 1200 MHz; for classification it uses more than full speed.
-- At the same clock, tasks with a larger share of input tokens slow down more: at 1200 MHz synthetic data +11%, summarization +16%, classification +37%.
+- From 900 to 1800 MHz, tasks with a larger share of input tokens slow down more: at 1200 MHz synthetic data (77% of tokens are output) +11%, summarization (18%) +16%, classification (2%) +37%. At 2100 MHz summarization and synthetic data are both within about 1% of full speed, so their order is not resolved.
 - At every clock the outputs were identical to the full-speed reference (`results/<task>_output_check.csv`).
 
 ## Data notes
@@ -122,7 +123,8 @@ Three real tasks on the complaint data (see *Task data*), run with `run_tasks.py
 - `runs.csv` lists every run, including early tests, warm-ups and control runs. Only runs listed as `done` in a plan file (`matmul_plan.csv`, `llm_plan.csv`, `classify_plan.csv`, `summarize_v2_plan.csv`, `synth_plan.csv`) are used in the results.
 - The first `f1800_r3` run of the matrix sweep (`run_pc-1_20261028_160846_f1800_r3.csv`) was disturbed by a paused console window and was repeated. It is kept in the raw data but is not in the plan file, so it is not used.
 - The first summarization sweep (`summarize_plan.csv`, 28 Nov 2026) is not used: the screen was dimmed during the sweep, which lowered the rest-of-system power by about 5 W. The whole sweep was repeated in one session on 2 Dec 2026 (`summarize_v2_plan.csv`). The raw files of the first sweep stay in `data/raw/sweeps/`.
-- `analyze_sweep.py` also drops any run with a logging gap longer than 5 s.
+- `analyze_sweep.py` also drops any run with a logging gap longer than 5 s. This checks the log rows, not the plug readings: when the plug misses a reading, the last value is held. In 5 of the 54 LLM task runs the plug missed more than 5 s in a row (longest 33 s, summarization `f1500_r1`). These runs are kept: GPU power stayed steady during the gaps and their energy is within the spread of the other repeats at the same clock.
+- `above_idle_wh` in `results/<task>_summary.csv` uses the median idle power of that sweep; `job_profile.csv` uses the fixed idle baseline of 26.9 W.
 - `job_profile.csv` is the per-job summary used as input for the scheduler.
 
 ## Task data
