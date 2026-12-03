@@ -62,6 +62,9 @@ To recompute the results from the raw data:
 ```bash
 python scripts/analyze_sweep.py --folder data/raw/sweeps --plan matmul_plan.csv --prefix matmul --out-dir results
 python scripts/analyze_sweep.py --folder data/raw/sweeps --plan llm_plan.csv --prefix llm --out-dir results --job-name "Qwen3.5-9B, 27 requests (1024 tokens read + 256 tokens written)"
+python scripts/analyze_sweep.py --folder data/raw/sweeps --plan classify_plan.csv --prefix classify --out-dir results --job-name "Qwen3.5-9B Q4_K_M, classification of 480 CFPB complaints (classify_test.jsonl), llama-server, run_tasks.py"
+python scripts/analyze_sweep.py --folder data/raw/sweeps --plan summarize_v2_plan.csv --prefix summarize --out-dir results --job-name "Qwen3.5-9B Q4_K_M, three-sentence summaries of 120 CFPB complaints (summarize_test.jsonl), llama-server, run_tasks.py"
+python scripts/analyze_sweep.py --folder data/raw/sweeps --plan synth_plan.csv --prefix synth --out-dir results --job-name "Qwen3.5-9B Q4_K_M, 32 synthetic CFPB-style complaints (synth_spec.jsonl), llama-server, run_tasks.py"
 cd results && python ../scripts/plot_comparison.py
 ```
 
@@ -96,11 +99,29 @@ Two observations so far:
 
 **Limitations:** one computer, one model, Windows; `llama-bench` uses random tokens, so the job structure is realistic but the content is not; the duration includes model loading (a few seconds).
 
+## LLM task sweeps
+
+Three real tasks on the complaint data (see *Task data*), run with `run_tasks.py` on llama-server (Qwen3.5-9B Q4_K_M, temperature 0, thinking disabled), 6 settings × 3 runs in shuffled order. Values are wall energy / duration relative to full speed, means of three runs:
+
+| GPU clock | Classification (480) | Summarization (120) | Synthetic data (32) |
+|---|---|---|---|
+| 900 MHz | +5% / +68% | −9% / +44% | −6% / +37% |
+| 1200 MHz | −10% / +37% | −23% / +16% | −20% / +11% |
+| 1500 MHz | −15% / +20% | −23% / +7% | −19% / +5% |
+| 1800 MHz | −13% / +11% | −17% / +3% | −14% / +1% |
+| 2100 MHz | −10% / +5% | −11% / +1% | −8% / +1% |
+| full speed (duration) | 184 s | 391 s | 203 s |
+
+- Every task uses the least wall energy at 1200–1500 MHz. 900 MHz uses more energy than 1200 MHz; for classification it uses more than full speed.
+- At the same clock, tasks with a larger share of input tokens slow down more: at 1200 MHz synthetic data +11%, summarization +16%, classification +37%.
+- At every clock the outputs were identical to the full-speed reference (`results/<task>_output_check.csv`).
+
 ## Data notes
 
 - **Run IDs** keep the labels used during the measurements: `tam` = full speed, `isinma` = warm-up, `kontrol` = control run, `deneme` = trial. Raw file names contain these IDs and are not renamed.
-- `runs.csv` lists every run, including early tests, warm-ups and control runs. Only runs listed as `done` in a plan file (`matmul_plan.csv`, `llm_plan.csv`) are used in the results.
+- `runs.csv` lists every run, including early tests, warm-ups and control runs. Only runs listed as `done` in a plan file (`matmul_plan.csv`, `llm_plan.csv`, `classify_plan.csv`, `summarize_v2_plan.csv`, `synth_plan.csv`) are used in the results.
 - The first `f1800_r3` run of the matrix sweep (`run_pc-1_20261028_160846_f1800_r3.csv`) was disturbed by a paused console window and was repeated. It is kept in the raw data but is not in the plan file, so it is not used.
+- The first summarization sweep (`summarize_plan.csv`, 28 Nov 2026) is not used: the screen was dimmed during the sweep, which lowered the rest-of-system power by about 5 W. The whole sweep was repeated in one session on 2 Dec 2026 (`summarize_v2_plan.csv`). The raw files of the first sweep stay in `data/raw/sweeps/`.
 - `analyze_sweep.py` also drops any run with a logging gap longer than 5 s.
 - `job_profile.csv` is the per-job summary used as input for the scheduler.
 
