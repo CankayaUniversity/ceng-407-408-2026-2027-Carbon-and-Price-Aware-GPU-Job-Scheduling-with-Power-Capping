@@ -21,6 +21,7 @@ def read_run(path):
         "gpu_energy_wh": (load.gpu_power_w * load.dt).sum() / 3600,
         "mean_wall_w": load.wall_w.mean(),
         "idle_w": d[d.phase == "idle1"].wall_w.median(),
+        "idle_gpu_w": d[d.phase == "idle1"].gpu_power_w.median(),
         "max_temp_c": load.gpu_temp_c.max(),
         "mean_clock_mhz": load.gpu_clock_mhz.mean(),
         "max_gap_s": load.dt.iloc[:-1].max(),
@@ -46,8 +47,19 @@ def drop_invalid(runs):
     return runs[runs.max_gap_s <= GAP_LIMIT_S].copy()
 
 
+def unlocked_idle_w(runs):
+    """Idle wall power of the computer with the GPU clock unlocked.
+
+    The clock lock raises only the GPU's idle power, so the rest of the system is taken
+    from all runs (wall minus GPU in idle1) and the GPU part from the unlocked runs.
+    """
+    rest_w = (runs.idle_w - runs.idle_gpu_w).median()
+    gpu_w = runs.loc[runs.clock == "full", "idle_gpu_w"].median()
+    return rest_w + gpu_w
+
+
 def add_energy_columns(runs):
-    idle_w = runs.idle_w.median()
+    idle_w = unlocked_idle_w(runs)
     longest_s = runs.groupby("clock").duration_s.mean().max()
     runs["above_idle_wh"] = runs.wall_energy_wh - idle_w * runs.duration_s / 3600
     runs["equal_window_wh"] = runs.wall_energy_wh + idle_w * (longest_s - runs.duration_s) / 3600
@@ -67,6 +79,11 @@ def summarize(runs):
     for col in ["wall_energy_wh", "above_idle_wh", "equal_window_wh", "gpu_energy_wh"]:
         summary[col + "_diff_pct"] = 100 * (summary[col] / ref[col] - 1)
     summary["duration_ratio"] = summary.duration_s / ref.duration_s
+    return summary
+
+
+def add_idle_column(summary, idle_w):
+    summary["idle_w"] = idle_w
     return summary
 
 
@@ -117,11 +134,11 @@ def main():
     runs = drop_invalid(load_runs(args.folder, args.plan))
     runs, idle_w, longest_s = add_energy_columns(runs)
     runs.round(4).to_csv(f"{out}_runs.csv", index=False)
-    summary = summarize(runs)
+    summary = add_idle_column(summarize(runs), idle_w)
     summary.round(3).to_csv(f"{out}_summary.csv")
 
     pd.set_option("display.width", 200)
-    print(f"Idle power (median): {idle_w:.1f} W   equal window: {longest_s:.0f} s\n")
+    print(f"Idle power (unlocked): {idle_w:.1f} W   equal window: {longest_s:.0f} s\n")
     print(summary[["n", "duration_s", "duration_ratio", "wall_energy_wh", "wall_energy_sd_wh",
                    "wall_energy_wh_diff_pct", "above_idle_wh_diff_pct", "equal_window_wh_diff_pct",
                    "gpu_energy_wh_diff_pct", "max_temp_c"]].round(2).to_string())

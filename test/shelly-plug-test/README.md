@@ -21,7 +21,7 @@ All measurements so far were made on **one laptop**, not on a desktop PC as writ
 
 **Battery.** Because a laptop battery can store or release energy, the plug could miss or add energy. In all plug validation tests (`data/raw/plug_validation/`), the battery state was logged every second and stayed `Idle` for the whole test. The sweep scripts do not log the battery state.
 
-**Idle power.** The idle baseline of the whole computer is about 26.9 W (median of three 10-minute blocks; `data/raw/idle/`). The browser was closed during measurements, because a browser using the GPU kept idle power near 41 W.
+**Idle power.** A first idle baseline of the whole computer was about 26.9 W (median of three 10-minute blocks, 29 Oct 2026; `data/raw/idle/`). Idle power changes from day to day, so each sweep now uses its own idle power (see *Data notes*). The browser was closed during measurements, because a browser using the GPU kept idle power near 41 W.
 
 ## Repository structure
 
@@ -44,6 +44,7 @@ results/                 summary tables and plots computed from data/raw
 | `sweep.py` | Runs a shuffled, repeated sweep over GPU clock settings, with a control run before the sweep |
 | `analyze_sweep.py` | Recomputes energy and duration for every valid run in a plan and writes summary tables and a plot |
 | `plot_comparison.py` | Compares the matrix job and the language-model job in one figure |
+| `build_job_profile.py` | Builds `results/job_profile.csv` (scheduler input) from the sweep summaries |
 | `prepare_data.py` | Builds the classification, summarization and synthetic-data task files from the CFPB complaint archive |
 
 The plug IP address is required on every script that reads the plug:
@@ -65,6 +66,7 @@ python scripts/analyze_sweep.py --folder data/raw/sweeps --plan llm_plan.csv --p
 python scripts/analyze_sweep.py --folder data/raw/sweeps --plan classify_plan.csv --prefix classify --out-dir results --job-name "Qwen3.5-9B Q4_K_M, classification of 480 CFPB complaints (classify_test.jsonl), llama-server, run_tasks.py"
 python scripts/analyze_sweep.py --folder data/raw/sweeps --plan summarize_v2_plan.csv --prefix summarize --out-dir results --job-name "Qwen3.5-9B Q4_K_M, three-sentence summaries of 120 CFPB complaints (summarize_test.jsonl), llama-server, run_tasks.py"
 python scripts/analyze_sweep.py --folder data/raw/sweeps --plan synth_plan.csv --prefix synth --out-dir results --job-name "Qwen3.5-9B Q4_K_M, 32 synthetic CFPB-style complaints (synth_spec.jsonl), llama-server, run_tasks.py"
+python scripts/build_job_profile.py
 cd results && python ../scripts/plot_comparison.py
 ```
 
@@ -124,7 +126,7 @@ Three real tasks on the complaint data (see *Task data*), run with `run_tasks.py
 - The first `f1800_r3` run of the matrix sweep (`run_pc-1_20261028_160846_f1800_r3.csv`) was disturbed by a paused console window and was repeated. It is kept in the raw data but is not in the plan file, so it is not used.
 - The first summarization sweep (`summarize_plan.csv`, 28 Nov 2026) is not used: the screen was dimmed during the sweep, which lowered the rest-of-system power by about 5 W. The whole sweep was repeated in one session on 2 Dec 2026 (`summarize_v2_plan.csv`). The raw files of the first sweep stay in `data/raw/sweeps/`.
 - `analyze_sweep.py` also drops any run with a logging gap longer than 5 s. This checks the log rows, not the plug readings: when the plug misses a reading, the last value is held. In 5 of the 54 LLM task runs the plug missed more than 5 s in a row (longest 33 s, summarization `f1500_r1`). These runs are kept: GPU power stayed steady during the gaps and their energy is within the spread of the other repeats at the same clock.
-- `above_idle_wh` in `results/<task>_summary.csv` uses the median idle power of that sweep; `job_profile.csv` uses the fixed idle baseline of 26.9 W.
+- **Idle power per sweep** (`idle_w` in `results/<task>_summary.csv` and `job_profile.csv`): the idle power of the computer with the GPU clock unlocked, estimated from the `idle1` phase of that sweep's runs. The clock lock raises only the GPU's idle power (by 2–5 W), so the rest of the system is the median of wall minus GPU power over all runs, and the GPU part is the median of the unlocked runs. Values: matrix 25.8 W, llama-bench 24.6 W, classification 26.3 W, summarization 23.0 W, synthetic data 21.2 W. `above_idle_wh` and `equal_window_wh` use this value, so the cost of keeping the clock locked counts as part of the job. The `idle2` phase is not used: right after a job it is about 4.5 W higher (fans, warm GPU).
 - `job_profile.csv` is the per-job summary used as input for the scheduler.
 
 ## Task data
