@@ -9,8 +9,8 @@ HOURLY_PATH = PROCESSED_DIR / "hourly.parquet"
 
 # Download range
 START = "2021-01"   # first month
-END = "2026-09"     # last month; ren-ul-gen is published with a 1-2 month delay
-CALLS = ["ptf", "rt-gen", "ren-ul-gen"]
+END = "2026-10"     # last month; ren-ul-gen is published with a 1-2 month delay
+CALLS = ["ptf", "rt-gen", "ren-ul-gen", "kgup-v1"]
 
 # EPİAŞ rate limit
 REQUEST_DELAY_S = 1        
@@ -29,4 +29,15 @@ EMISSION_FACTORS = {
     "fueloil": 1.240, "naphta": 1.240, "geothermal": 0.580,
     "dammedHydro": 0.0, "river": 0.0, "wind": 0.0, "sun": 0.0,
     "biomass": 0.0, "wasteheat": 0.0,
+}
+
+
+# kgup-v1 (Turkish names) -> rt-gen names. kgup-v1 `diger` and rt-gen-only
+# asphaltiteCoal, lng, wasteheat have no match (~0.5% of generation).
+# kgup-v1 is all zeros before 2023-01-01.
+KGUP_TO_RTGEN = {
+    "linyit": "lignite", "tasKomur": "blackCoal", "ithalKomur": "importCoal",
+    "dogalgaz": "naturalGas", "fuelOil": "fueloil", "nafta": "naphta",
+    "jeotermal": "geothermal", "barajli": "dammedHydro", "akarsu": "river",
+    "ruzgar": "wind", "gunes": "sun", "biokutle": "biomass",
 }
