@@ -24,7 +24,7 @@ Needs `pandas`, `numpy`, `pyarrow` (root `requirements.txt`) and `pytest` for th
 
 |Input|File|Used as|
 |-|-|-|
-|Price and carbon intensity|`data/processed/hourly.parquet` (`ptf_try`, `ci`)|TL/kWh = `ptf_try` / 1000; kg CO₂/kWh|
+|Price and carbon intensity|`data/processed/hourly.parquet` (`ptf_try`, `ci`, `ci_planned`)|TL/kWh = `ptf_try` / 1000; kg CO₂/kWh; `ci_planned` is the intensity planned from KGÜP (from 2023)|
 |Job duration and energy per GPU setting|`test/shelly-plug-test/results/job_profile.csv`|one row per setting of the chosen job|
 
 ## Options
@@ -33,19 +33,20 @@ Needs `pandas`, `numpy`, `pyarrow` (root `requirements.txt`) and `pytest` for th
 |-|-|-|
 |`--job`|`llm_summarize_120`|job name in `job_profile.csv`|
 |`--size`|1|batch of this many copies of the job (duration and energy × size)|
-|`--energy`|`wall`|`wall`: the computer is on only for the job (all its power counts); `marginal`: the computer is on anyway (only the energy above idle counts, `above_idle_wh`)|
+|`--energy`|`marginal`|`marginal`: the computer is on anyway, so only the energy the job adds above idle counts (`above_idle_wh`); `wall`: the computer is on only for the job (all its power counts)|
 |`--objective`|`cost`|what strategies minimise: `cost` (TL), `carbon` (kg CO₂) or `combined` = cost + carbon price × carbon|
 |`--carbon-price`|0|TL per kg CO₂ for `combined`|
 |`--first-day`, `--last-day`|2025-10-01, 2026-09-30|evaluation period (days whose deadline is beyond the data are skipped)|
 |`--arrival-hour`|18|the job arrives at this hour every day|
 |`--window-hours`|14|deadline = arrival + window (18:00 → 08:00)|
 |`--step-min`|15|spacing of candidate start times|
-|`--carbon-info`|`naive`|what forecast strategies know about carbon intensity: `naive` or `actual` (hindsight)|
+|`--carbon-info`|`naive`|what forecast strategies know about carbon intensity: `naive`, `planned` (KGÜP) or `actual` (hindsight)|
+|`--plan-publish-hour`|23|local hour by which the next day's KGÜP plan is published (for `planned`)|
 
 ## What a strategy knows
 
 * **Price:** the day-ahead price (PTF) is assumed known once published, at 14:00 for the next day. A job arriving at 18:00 therefore knows the price until the end of the next day. Hours beyond that use the same hour of the latest known day.
-* **Carbon intensity:** `naive` uses the same hour of the latest day already observed (persistence). Planned carbon intensity from KGÜP can replace it once it is in `hourly.parquet`.
+* **Carbon intensity:** `naive` uses the same hour of the latest day already observed (persistence). `planned` uses `ci_planned` for the hours whose KGÜP plan is published at arrival, and the persistence forecast for the rest. The next day's plan is assumed published by 23:00 (it has been seen online around 22:15; the first publication time is still being checked), so a job arriving at 18:00 knows the plan until midnight but not for the night after.
 * **Oracle:** uses the actual values. It is a hindsight upper bound and not a deployable method.
 
 ## Strategies
@@ -82,5 +83,6 @@ The simulation scores the returned decision with the actual values and records a
 * Energy is spread evenly over the job's duration; price and carbon intensity are constant within each hour.
 * One job per day on one GPU; jobs do not overlap.
 * Duration and energy come from the clock sweeps on one laptop; a batch of `size` copies scales them linearly and ignores per-batch overhead.
-* `wall` counts no energy outside the job; `marginal` assumes the computer is on all the time, so its idle energy is the same for every strategy and left out.
+* `marginal` (default) assumes the computer is on all the time, so its idle energy is the same for every strategy and left out; the cost of keeping the clock locked is part of `above_idle_wh`. `wall` counts no energy outside the job.
+* A strategy decides once, at arrival; it does not re-plan when the next day's KGÜP plan comes out later in the evening.
 * Cost uses the wholesale day-ahead price (PTF), not a retail tariff; carbon intensity is an average, production-based value, not a marginal emission factor.
