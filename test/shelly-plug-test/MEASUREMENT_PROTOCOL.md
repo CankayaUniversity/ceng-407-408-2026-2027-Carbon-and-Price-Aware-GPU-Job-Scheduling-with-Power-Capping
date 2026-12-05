@@ -64,7 +64,7 @@ This protocol fixes how CO₂RE measures the energy of a GPU job, so that result
 3. Check that every `done` row of the plan has its `run_<run_id>.csv`.
 4. `python scripts/analyze_sweep.py --folder data/raw/sweeps --plan <plan> --prefix <task> --out-dir results --job-name "<description>"`
 5. For LLM tasks: check that every output equals the full-speed reference (`results/<task>_output_check.csv`).
-6. Add the rows of the task to `results/job_profile.csv` (fixed idle baseline 26.9 W for `above_idle_wh` on the first computer).
+6. Add the new task to the `JOBS` list in `scripts/build_job_profile.py`, then rebuild `results/job_profile.csv` with `python scripts/build_job_profile.py`. `above_idle_wh` uses the idle power of that sweep (`idle_w`, GPU unlocked), not a fixed value.
 7. Commit raw data and results separately (see CONTRIBUTING).
 
 ## 8. Files that must match across computers
