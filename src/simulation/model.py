@@ -39,22 +39,26 @@ def from_seconds(seconds: float) -> pd.Timestamp:
 
 
 def load_market(path: Path = MARKET_FILE) -> pd.DataFrame:
-    """Hourly price (TL/kWh), carbon intensity and planned carbon intensity (kg CO2/kWh), by hour start.
+    """Hourly price (TL/kWh) and carbon intensities (kg CO2/kWh), indexed by the start of each hour.
 
-    `ci_planned` (from KGÜP) may be missing for some hours; price and actual carbon intensity may not.
+    `ci` is the actual intensity, used only to score decisions: its unlicensed-generation part is
+    published 1.5–2 months late, so it is not known when a strategy decides. `ci_licensed_only`
+    (real-time licensed generation) and `ci_planned` (KGÜP, from 2023) are what a strategy can know.
+    `ci_planned` may be missing; the other columns may not.
     """
     df = pd.read_parquet(path)
     if "timestamp" in df.columns:
         df = df.set_index("timestamp")
     index = pd.DatetimeIndex(df.index)
     index = index.tz_localize(TIMEZONE) if index.tz is None else index.tz_convert(TIMEZONE)
-    columns = {"price": df["ptf_try"].to_numpy() / 1000.0, "ci": df["ci"].to_numpy()}
+    columns = {"price": df["ptf_try"].to_numpy() / 1000.0, "ci": df["ci"].to_numpy(),
+               "ci_licensed_only": df["ci_licensed_only"].to_numpy()}
     columns["ci_planned"] = df["ci_planned"].to_numpy() if "ci_planned" in df.columns else np.nan
     market = pd.DataFrame(columns, index=index).sort_index()
     if market.index.has_duplicates:
         raise ValueError("Market data has duplicate hours")
-    if market[["price", "ci"]].isna().any().any():
-        raise ValueError("Market data has missing values in ptf_try or ci")
+    if market[["price", "ci", "ci_licensed_only"]].isna().any().any():
+        raise ValueError("Market data has missing values in ptf_try, ci or ci_licensed_only")
     if len(pd.date_range(market.index[0], market.index[-1], freq="h")) != len(market):
         raise ValueError("Market data is not a continuous hourly series")
     return market
@@ -160,7 +164,7 @@ def persistence_forecast(series: pd.Series, start: pd.Timestamp, end: pd.Timesta
     lag_days = np.where(hours < known_until, 0, (hours - known_until) // DAY + 1)
     values = series.reindex(hours - pd.to_timedelta(lag_days, unit="D")).to_numpy()
     if np.isnan(values).any():
-        raise ValueError("Forecast needs data from before the start of the market data")
+        raise ValueError(f"Forecast of {series.name!r} needs values that are missing in the market data")
     return pd.Series(values, index=hours)
 
 
@@ -178,15 +182,12 @@ def price_known_until(arrival: pd.Timestamp) -> pd.Timestamp:
 
 def planned_forecast(market: pd.DataFrame, start: pd.Timestamp, end: pd.Timestamp, arrival: pd.Timestamp,
                      publish_hour: int = PLAN_PUBLISH_HOUR) -> pd.Series:
-    """Hourly carbon intensity for [start, end) as known at `arrival` from the published plans.
+    """Hourly carbon intensity for [start, end) as known at `arrival` from the published KGÜP plans.
 
-    Hours whose plan is published (and not missing) use `ci_planned`; the other hours fall back
-    to the same-hour persistence forecast of the actual values.
+    Hours whose plan is published use `ci_planned`; later hours repeat the same hour of the latest
+    published plan. Missing plan values raise an error instead of silently using another signal.
     """
-    naive = persistence_forecast(market.ci, start, end, arrival.floor("h"))
-    planned = market.ci_planned.reindex(naive.index)
-    usable = (naive.index < published_until(arrival, publish_hour)) & planned.notna().to_numpy()
-    return naive.where(~usable, planned)
+    return persistence_forecast(market.ci_planned, start, end, published_until(arrival, publish_hour))
 
 
 def forecast_view(market: pd.DataFrame, job: Job, carbon_info: str,
@@ -194,14 +195,15 @@ def forecast_view(market: pd.DataFrame, job: Job, carbon_info: str,
     """What a strategy knows at the job's arrival.
 
     Price: the published day-ahead price, and a same-hour persistence forecast beyond it.
-    Carbon: actual values ("actual", hindsight), a same-hour persistence forecast ("naive"),
-    or the published KGÜP plan with the persistence forecast where no plan is known yet ("planned").
+    Carbon: "naive" repeats the same hour of the latest observed day of `ci_licensed_only`
+    (the actual `ci` is not yet published at decision time); "planned" uses the published KGÜP
+    plan; "actual" uses the actual values (hindsight, for the oracle only).
     """
     price = persistence_forecast(market.price, job.arrival, job.deadline, price_known_until(job.arrival))
     if carbon_info == "actual":
         ci = market.ci.loc[price.index]
     elif carbon_info == "naive":
-        ci = persistence_forecast(market.ci, job.arrival, job.deadline, job.arrival.floor("h"))
+        ci = persistence_forecast(market.ci_licensed_only, job.arrival, job.deadline, job.arrival.floor("h"))
     elif carbon_info == "planned":
         ci = planned_forecast(market, job.arrival, job.deadline, job.arrival, plan_publish_hour)
     else:
