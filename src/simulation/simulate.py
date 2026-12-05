@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from model import (MARKET_FILE, PROFILE_FILE, REPO_ROOT, TIMEZONE, View, Job, Objective, Signal,
-                   forecast_view, load_market, load_profile, score, to_seconds)
+from model import (MARKET_FILE, PLAN_PUBLISH_HOUR, PROFILE_FILE, REPO_ROOT, TIMEZONE, View, Job, Objective,
+                   Signal, forecast_view, load_market, load_profile, score, to_seconds)
 from strategies import STRATEGIES
 
 OUT_DIR = REPO_ROOT / "src" / "simulation" / "results"
@@ -24,7 +24,8 @@ OUT_DIR = REPO_ROOT / "src" / "simulation" / "results"
 
 def simulate(market: pd.DataFrame, profile: pd.DataFrame, objective: Objective, first_day: str,
              last_day: str, arrival_hour: int = 18, window_hours: float = 14, step_min: float = 15,
-             carbon_info: str = "naive", strategies: dict = STRATEGIES) -> pd.DataFrame:
+             carbon_info: str = "naive", strategies: dict = STRATEGIES,
+             plan_publish_hour: int = PLAN_PUBLISH_HOUR) -> pd.DataFrame:
     """One row per day and strategy: the decision, its actual cost and carbon, and whether it met the deadline."""
     actual = View(Signal(market.price), Signal(market.ci))
     data_end = market.index[-1] + pd.Timedelta(hours=1)
@@ -36,7 +37,7 @@ def simulate(market: pd.DataFrame, profile: pd.DataFrame, objective: Objective, 
         if deadline > data_end:
             break
         job = Job(arrival, deadline, profile)
-        forecast = forecast_view(market, job, carbon_info)
+        forecast = forecast_view(market, job, carbon_info, plan_publish_hour)
         for name, (strategy, information) in strategies.items():
             start, setting = strategy(job, actual if information == "actual" else forecast, objective, step_s)
             option = profile.loc[setting]
@@ -68,8 +69,8 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--job", default="llm_summarize_120", help="job name in job_profile.csv")
     parser.add_argument("--size", type=float, default=1.0, help="number of copies of the job in one batch")
-    parser.add_argument("--energy", choices=["wall", "marginal"], default="wall",
-                        help="wall: computer on only for the job; marginal: computer on anyway")
+    parser.add_argument("--energy", choices=["wall", "marginal"], default="marginal",
+                        help="marginal: computer on anyway (energy above idle); wall: computer on only for the job")
     parser.add_argument("--objective", choices=["cost", "carbon", "combined"], default="cost")
     parser.add_argument("--carbon-price", type=float, default=0.0, help="TL per kg CO2 (combined objective)")
     parser.add_argument("--first-day", default="2025-10-01")
@@ -77,8 +78,10 @@ def parse_args():
     parser.add_argument("--arrival-hour", type=int, default=18)
     parser.add_argument("--window-hours", type=float, default=14, help="deadline = arrival + window")
     parser.add_argument("--step-min", type=float, default=15, help="spacing of candidate start times")
-    parser.add_argument("--carbon-info", choices=["naive", "actual"], default="naive",
+    parser.add_argument("--carbon-info", choices=["naive", "planned", "actual"], default="naive",
                         help="what forecast strategies know about carbon intensity")
+    parser.add_argument("--plan-publish-hour", type=int, default=PLAN_PUBLISH_HOUR,
+                        help="local hour by which the next day's KGÜP plan is published (carbon info planned)")
     parser.add_argument("--market", type=Path, default=MARKET_FILE)
     parser.add_argument("--profile", type=Path, default=PROFILE_FILE)
     parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
@@ -91,11 +94,12 @@ def main():
     profile = load_profile(args.job, args.energy, args.size, args.profile)
     objective = Objective(args.objective, args.carbon_price)
     days = simulate(market, profile, objective, args.first_day, args.last_day, args.arrival_hour,
-                    args.window_hours, args.step_min, args.carbon_info)
+                    args.window_hours, args.step_min, args.carbon_info,
+                    plan_publish_hour=args.plan_publish_hour)
     summary = summarize(days)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    name = f"{args.job}_x{args.size:g}_{args.energy}_{args.objective}"
+    name = f"{args.job}_x{args.size:g}_{args.energy}_{args.objective}_{args.carbon_info}"
     days.to_csv(args.out_dir / f"{name}_days.csv", index=False)
     summary.round(4).to_csv(args.out_dir / f"{name}_summary.csv")
 
