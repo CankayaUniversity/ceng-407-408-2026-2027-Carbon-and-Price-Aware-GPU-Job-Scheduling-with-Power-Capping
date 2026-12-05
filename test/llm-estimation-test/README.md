@@ -114,6 +114,8 @@ Wall and GPU energy are per token. Tokens/s comes from `llama-bench` and exclude
 - **Full speed ≈ 1500 MHz.** At full speed the GPU is already at its power cap (throttle reason `0x4`) and runs at 1390–1490 MHz, so a 1500 MHz lock changes nothing.
 - **GPU energy falls, wall energy rises** at 1200 and 900 MHz (H4). On this laptop a lower clock never saved wall energy for the LLM job, unlike the RTX 4060 laptop in `shelly-plug-test` (−25% at 1200 MHz).
 - **The rest of the system draws more when the clock is locked:** wall − GPU power is 39 W at full speed and 55–58 W at 1200/900 MHz during prefill. A possible cause is the laptop moving its shared power budget from the GPU to the CPU (Dynamic Boost); this is not verified.
+- **Clocks 1800 and 2100 MHz were not measured.** `shelly-plug-test` sweeps 900–2100 MHz, but this GPU already runs at 1390–1490 MHz at full speed (power cap), so locks above that give the same result as `full` (1500 MHz already matches it within 1%).
+- **Protocol format:** `scripts/export_protocol_format.py` writes the same jobs as `results/protocol_format/runs.csv` and one `run_<run_id>.csv` per job, with the columns of `shelly-plug-test` (device `pc-2`). These runs had no control run and no cool-down; `idle_w` is the separate idle run with NVML off.
 - **Token model input** (full speed): 0.357 s per 1000 input tokens and 13.7 s per 1000 output tokens, so one output token costs about 38 input tokens of time.
 
 ## Job profile (scheduler input)
@@ -168,6 +170,7 @@ results/                          summary tables computed from data/raw
 | `llama_job.py` | Runs one `llama-bench` job (prefill only or decode only) and logs start/end time and tokens/s |
 | `llm_block.py` | One measurement block at one GPU setting: starts the recorder, runs shuffled prefill/decode rounds, stops the recorder |
 | `llm_token_profile.py` | Per-clock prefill/decode profile → `results/llm_token_profile.csv` |
+| `export_protocol_format.py` | Writes the LLM jobs in the `shelly-plug-test` file format → `results/protocol_format/` |
 
 Run all commands from this folder:
 
@@ -188,6 +191,7 @@ python scripts/build_summary.py
 python scripts/compare_predictions.py
 python scripts/job_profile.py
 python scripts/llm_token_profile.py
+python scripts/export_protocol_format.py
 ```
 
 `llama_job.py` expects `llama-bench.exe` and the model in `C:\llama\` by default; other paths are given with `--bench` and `--model`. Model files (`*.gguf`) are not committed.
