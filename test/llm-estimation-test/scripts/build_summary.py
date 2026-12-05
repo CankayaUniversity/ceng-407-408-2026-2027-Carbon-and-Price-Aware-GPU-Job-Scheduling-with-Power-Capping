@@ -26,12 +26,13 @@ from analyze_job import load_samples, num, ts, window_analysis
 
 COLUMNS = [
     "run_id", "start_utc", "kind", "label", "valid", "reason",
-    "job_tag", "iters", "mhz", "duration_s", "tflops",
+    "job_tag", "job_type", "iters", "mhz", "duration_s", "tflops",
     "wall_w_mean", "wall_w_median", "wall_w_p10", "wall_w_p90",
     "gpu_w_mean", "gpu_temp_mean", "gpu_temp_max", "gpu_clk_mean",
     "gpu_clk_reasons", "idle_ref_w", "idle_ref_run",
     "gross_wh", "net_wh", "gpu_wh", "net_wh_per_1000_iters",
     "charging_samples", "discharging_samples", "gaps_s", "comment",
+    "tokens_total", "tps", "tps_sd",
 ]
 
 
@@ -64,8 +65,12 @@ def job_row(rows, job, idle):
   idle_w = idle["wall_w_mean"] if idle else 0.0
   a = window_analysis(rows, job, idle_w)
   return {
-      "kind": "job", "job_tag": job["tag"], "iters": job["iters"],
-      "mhz": mhz_of(job["tag"]), "duration_s": a["duration_s"],
+      "kind": "job", "job_tag": job["tag"],
+      "job_type": job.get("job_type", "matmul"), "iters": job.get("iters"),
+      "mhz": job["mhz"] if "mhz" in job else mhz_of(job["tag"]),
+      "duration_s": a["duration_s"],
+      "tokens_total": job.get("tokens_total"), "tps": job.get("tps"),
+      "tps_sd": job.get("tps_sd"),
       "tflops": a["tflops"],
       "wall_w_mean": a["wall_w_mean_median"][0],
       "wall_w_median": a["wall_w_mean_median"][1],
@@ -108,17 +113,19 @@ def main():
             "label": meta["label"], "valid": note.get("valid", True),
             "reason": note.get("reason", "")}
 
-    # Did a job start inside this recorder run?
-    job = next((j for j in jobs if t0 <= ts(j["start_utc"]) <= t1), None)
-    if job is None:
+    # Jobs that started inside this recorder run (one row per job).
+    run_jobs = [j for j in jobs if t0 <= ts(j["start_utc"]) <= t1]
+    if not run_jobs:
       row = {**base, **idle_row(meta, rows, note)}
       if row["valid"]:
         last_idle = row
+      out.append(row)
     else:
       same_day = (last_idle and last_idle["start_utc"][:10]
                   == meta["start_utc"][:10])
-      row = {**base, **job_row(rows, job, last_idle if same_day else None)}
-    out.append(row)
+      for job in run_jobs:
+        out.append({**base,
+                    **job_row(rows, job, last_idle if same_day else None)})
 
   os.makedirs(os.path.dirname(a.out), exist_ok=True)
   with open(a.out, "w", newline="", encoding="utf-8") as f:

@@ -58,6 +58,9 @@ def parse_args():
   p.add_argument("--no-gpu", action="store_true",
                  help="Do not query the GPU (NVML) at all. Use for idle runs: "
                       "polling wakes the sleeping GPU and inflates idle power.")
+  p.add_argument("--stop-file", default=None,
+                 help="Stop cleanly when this file appears (used by "
+                      "llm_block.py to end the recording after its jobs).")
   p.add_argument("--note", default="",
                  help="Free-text note: power mode, workload, conditions, ...")
   return p.parse_args()
@@ -471,7 +474,10 @@ def main():
   battery = Battery(args.interval, events)
   psutil.cpu_percent(interval=None)  # the first call always returns 0
 
-  logged_args = {**vars(args), "ip": PLUG_PLACEHOLDER if args.ip else None}
+  # The stop-file path holds the user folder name, so only its file name is kept.
+  logged_args = {**vars(args), "ip": PLUG_PLACEHOLDER if args.ip else None,
+                 "stop_file": (os.path.basename(args.stop_file)
+                               if args.stop_file else None)}
   meta = {
       "run_id": run_id, "label": args.label, "note": args.note,
       "start_utc": start_utc, "args": logged_args,
@@ -533,6 +539,9 @@ def main():
           k += skip
           target = t_start + k * args.interval
         if args.duration and target - t_start >= args.duration:
+          break
+        if args.stop_file and os.path.exists(args.stop_file):
+          stop_reason = "stop-file"
           break
 
         t_mono = time.monotonic()
