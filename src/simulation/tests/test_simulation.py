@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from model import (FULL, Job, Objective, Signal, View, candidates, forecast_view, load_profile,
-                   persistence_forecast, price_known_until, score, to_seconds)
+                   persistence_forecast, planned_forecast, price_known_until, score, to_seconds)
 from simulate import simulate, summarize
 from strategies import STRATEGIES
 
@@ -115,3 +115,28 @@ def test_every_registered_strategy_returns_a_known_setting():
     for strategy, _ in STRATEGIES.values():
         start, setting = strategy(job, view, Objective(), 900.0)
         assert setting in PROFILE.index and start >= arrival
+
+
+def test_planned_forecast_uses_published_plans_only():
+    m = market(days=4)
+    m["ci_planned"] = 9.0
+    m.loc["2026-01-03 01:00":"2026-01-03 01:59", "ci_planned"] = np.nan
+    start = pd.Timestamp("2026-01-02 18:00", tz=TZ)
+    end = start + pd.Timedelta(hours=14)
+    naive = persistence_forecast(m.ci, start, end, start)
+    # at 18:00 the plan of 2 Jan is published, the plan of 3 Jan (out at 23:00) is not
+    early = planned_forecast(m, start, end, arrival=start, publish_hour=23)
+    assert (early[:"2026-01-02 23:00"] == 9.0).all()
+    assert early["2026-01-03 00:00":].tolist() == naive["2026-01-03 00:00":].tolist()
+    # at 23:30 the plan of 3 Jan is out, except the missing hour, which falls back
+    late = planned_forecast(m, start, end, arrival=pd.Timestamp("2026-01-02 23:30", tz=TZ), publish_hour=23)
+    assert late["2026-01-03 00:00"] == 9.0
+    assert late["2026-01-03 01:00"] != 9.0
+
+
+def test_planned_information_runs_in_the_simulation():
+    m = market()
+    m["ci_planned"] = m.ci * 1.1
+    days = simulate(m, PROFILE, Objective("carbon"), "2026-01-02", "2026-01-03", window_hours=6,
+                    carbon_info="planned")
+    assert days.deadline_met.all() and len(days) == 2 * len(STRATEGIES)
