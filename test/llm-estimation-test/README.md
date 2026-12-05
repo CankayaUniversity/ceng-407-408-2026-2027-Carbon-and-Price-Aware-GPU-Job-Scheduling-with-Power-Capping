@@ -27,7 +27,7 @@ The first idle readings were about 70 W; the real idle power was about 28 W. Thr
 | **Observer effect:** polling NVML wakes the sleeping GPU | +32 W (27.9 → 59.6 W, A/B test) | Idle is measured with `--no-gpu` |
 | System went to Modern Standby | logging froze for 18 min | Recorder blocks sleep while running |
 
-Idle is measured again in every session: 28.1 W on 18 Nov, 15.1 W on 22 Nov, 27.9 W on 5 Dec (the 22 Nov value is the outlier; cause not identified; display settings are now logged in `meta.json`).
+Idle is measured again in every session: 28.1 W on 18 Nov, 15.1 W on 22 Nov, 25–29 W in 8 valid runs on 5 Dec. The 22 Nov value could not be reproduced (see *Idle difference* below).
 
 **Net energy** = wall energy during the job − idle power × duration.
 
@@ -118,6 +118,25 @@ Wall and GPU energy are per token. Tokens/s comes from `llama-bench` and exclude
 - **Protocol format:** `scripts/export_protocol_format.py` writes the same jobs as `results/protocol_format/runs.csv` and one `run_<run_id>.csv` per job, with the columns of `shelly-plug-test` (device `pc-2`). These runs had no control run and no cool-down; `idle_w` is the separate idle run with NVML off.
 - **Token model input** (full speed): 0.357 s per 1000 input tokens and 13.7 s per 1000 output tokens, so one output token costs about 38 input tokens of time.
 
+## Idle difference (issue #11, 5 Dec)
+
+Idle was 28.1 W on 18 Nov and 15.1 W on 22 Nov. To find the cause, idle was measured on 5 Dec with one setting changed at a time (200 s each, first 20 s dropped, NVML off, battery not charging; script order: baseline, settings, baseline again):
+
+| Setting changed | Idle (mean) |
+|---|---|
+| none (baseline, start) | 29.0 W |
+| brightness 30% (22 Nov value) | 28.7 W |
+| brightness 0% | 26.9 W |
+| display off | 27.9 W |
+| power plan Balanced | 24.7 W |
+| refresh rate 60 Hz | 26.7 W |
+| none (baseline, end) | 26.8 W |
+| NVIDIA GPU disabled in Device Manager (not valid as idle) | 40.6 W |
+
+- No single display or power setting explains a 13 W drop; each changes idle by 3 W or less, and the two baselines differ by 2.2 W.
+- Disabling the NVIDIA GPU **raised** idle by about 13 W: without its driver the GPU is not put into its low-power state. In normal idle Windows reports the GPU in D3 (sleep). The GPU power state can therefore move idle by about the size of the gap, but this test cannot show what was different on 22 Nov.
+- **Conclusion:** the 15.1 W of 22 Nov was not reproduced in 9 valid idle runs on two other days (25–29 W). It is treated as a one-off. Idle is measured in every session, and gross energy, which does not depend on idle, is used when comparing days.
+
 ## Job profile (scheduler input)
 
 The amount of work is given in the job's own unit (here: number of matrix multiplications), because duration and energy change with the GPU setting while the work does not. `results/job_profile.csv` lists duration and energy per job and GPU setting, with the same columns as `test/shelly-plug-test/results/job_profile.csv`, plus per-1000-unit columns for scaling to other job sizes.
@@ -137,7 +156,7 @@ Duration and gross energy scale linearly with the amount of work, even across me
 - **One run per setting (matrix job).** `job_profile.csv` has `n_runs = 1` and no standard deviation, while `shelly-plug-test` measured every setting 3 times in shuffled order. The two profiles are therefore not equally reliable. The LLM test (Test 3) uses 3 shuffled repetitions.
 - **Test 3 measures phases, not real requests.** Prefill and decode were run separately with fixed lengths and one model; a real request mixes both and adds per-request overhead (the `c` term of the token model).
 - **Different job sizes per setting.** 1500 MHz was measured with 30,000 multiplications, the other clocks with 20,000. The per-1000 columns compensate for this (duration and gross energy scale linearly within 1%), but a direct comparison at equal size is stronger.
-- **Idle is not explained.** Idle was 28.1 W on 18 Nov, 15.1 W on 22 Nov and 27.9 W on 5 Dec. All net-energy values depend on it, so they are less reliable than duration and gross energy until the cause is found. Display and power settings are now logged to find it (issue #4).
+- **Idle varies by a few watts.** Two baselines with the same settings, 45 min apart, differed by 2.2 W. The 15.1 W of 22 Nov was never seen again; net energy of the 22 Nov runs (Test 2, `job_profile.csv`) is therefore less reliable than their duration and gross energy.
 - One LLM and two test jobs.
 - Clock locking is an indirect power limit, not a watt limit.
 
