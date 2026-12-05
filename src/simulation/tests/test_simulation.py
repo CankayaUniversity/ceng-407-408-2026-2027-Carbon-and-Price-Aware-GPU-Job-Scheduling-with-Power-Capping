@@ -23,7 +23,9 @@ def hourly(values, start="2026-01-01 00:00"):
 def market(days=5, seed=0):
     rng = np.random.default_rng(seed)
     n = days * 24
-    return pd.DataFrame({"price": rng.uniform(1, 4, n), "ci": rng.uniform(0.2, 0.6, n)},
+    ci = rng.uniform(0.2, 0.6, n)
+    return pd.DataFrame({"price": rng.uniform(1, 4, n), "ci": ci, "ci_licensed_only": ci * 1.2,
+                         "ci_planned": ci * 0.9},
                         index=pd.date_range("2026-01-01", periods=n, freq="h", tz=TZ))
 
 
@@ -119,24 +121,52 @@ def test_every_registered_strategy_returns_a_known_setting():
 
 def test_planned_forecast_uses_published_plans_only():
     m = market(days=4)
-    m["ci_planned"] = 9.0
-    m.loc["2026-01-03 01:00":"2026-01-03 01:59", "ci_planned"] = np.nan
+    m["ci_planned"] = np.arange(len(m), dtype=float)
     start = pd.Timestamp("2026-01-02 18:00", tz=TZ)
     end = start + pd.Timedelta(hours=14)
-    naive = persistence_forecast(m.ci, start, end, start)
-    # at 18:00 the plan of 2 Jan is published, the plan of 3 Jan (out at 23:00) is not
+    # at 18:00 the plan of 2 Jan is published, the plan of 3 Jan (out at 23:00) is not:
+    # its hours repeat the same hours of 2 Jan
     early = planned_forecast(m, start, end, arrival=start, publish_hour=23)
-    assert (early[:"2026-01-02 23:00"] == 9.0).all()
-    assert early["2026-01-03 00:00":].tolist() == naive["2026-01-03 00:00":].tolist()
-    # at 23:30 the plan of 3 Jan is out, except the missing hour, which falls back
+    assert early["2026-01-02 18:00"] == m.ci_planned["2026-01-02 18:00"]
+    assert early["2026-01-03 03:00"] == m.ci_planned["2026-01-02 03:00"]
+    # at 23:30 the plan of 3 Jan is out
     late = planned_forecast(m, start, end, arrival=pd.Timestamp("2026-01-02 23:30", tz=TZ), publish_hour=23)
-    assert late["2026-01-03 00:00"] == 9.0
-    assert late["2026-01-03 01:00"] != 9.0
+    assert late["2026-01-03 03:00"] == m.ci_planned["2026-01-03 03:00"]
+
+
+def test_missing_plan_raises_instead_of_falling_back():
+    m = market(days=4)
+    m.loc["2026-01-02 20:00":"2026-01-02 20:59", "ci_planned"] = np.nan
+    start = pd.Timestamp("2026-01-02 18:00", tz=TZ)
+    with pytest.raises(ValueError):
+        planned_forecast(m, start, start + pd.Timedelta(hours=6), arrival=start, publish_hour=23)
+
+
+def test_naive_forecast_does_not_use_actual_carbon_intensity():
+    m = market()
+    arrival = pd.Timestamp("2026-01-03 18:00", tz=TZ)
+    job = Job(arrival, arrival + pd.Timedelta(hours=6), PROFILE)
+    m_changed = m.copy()
+    m_changed["ci"] = 99.0  # the actual values must not change what a forecast strategy sees
+    t0 = to_seconds(arrival)[0]
+    assert forecast_view(m, job, "naive").ci.mean(t0, t0 + 3600) == \
+        forecast_view(m_changed, job, "naive").ci.mean(t0, t0 + 3600)
+    assert forecast_view(m, job, "planned").ci.mean(t0, t0 + 3600) == \
+        forecast_view(m_changed, job, "planned").ci.mean(t0, t0 + 3600)
 
 
 def test_planned_information_runs_in_the_simulation():
-    m = market()
-    m["ci_planned"] = m.ci * 1.1
-    days = simulate(m, PROFILE, Objective("carbon"), "2026-01-02", "2026-01-03", window_hours=6,
+    days = simulate(market(), PROFILE, Objective("carbon"), "2026-01-02", "2026-01-03", window_hours=6,
                     carbon_info="planned")
     assert days.deadline_met.all() and len(days) == 2 * len(STRATEGIES)
+
+
+def test_duration_margin_keeps_a_buffer_before_the_deadline():
+    days = simulate(market(), PROFILE, Objective("cost"), "2026-01-02", "2026-01-04", window_hours=3,
+                    duration_margin=0.2)
+    planned_end = days.start + pd.to_timedelta(days.duration_s * 1.2, unit="s")
+    deadline = pd.to_datetime(days.day.astype(str)).dt.tz_localize(TZ) + pd.Timedelta(hours=21)
+    scheduled = days.strategy.isin(["time_only", "clock_only", "joint", "oracle"])
+    assert (planned_end[scheduled] <= deadline[scheduled]).all()
+    with pytest.raises(ValueError):
+        simulate(market(), PROFILE, Objective(), "2026-01-02", "2026-01-02", duration_margin=-0.1)

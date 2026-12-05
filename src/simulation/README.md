@@ -19,12 +19,15 @@ Needs `pandas`, `numpy`, `pyarrow` (root `requirements.txt`) and `pytest` for th
 
 * `<name>_days.csv`: one row per day and strategy: start, end, setting, energy, actual cost and carbon, deadline met.
 * `<name>_summary.csv`: totals per strategy and the saving against `immediate` in %.
+* `<name>_params.json`: every parameter of the run and the SHA-256 of the market and profile files.
+
+`<name>` contains every parameter (job, size, energy, objective and carbon price, carbon information, arrival, window, step, margin, period), so runs with different settings never overwrite each other.
 
 ## Inputs
 
 |Input|File|Used as|
 |-|-|-|
-|Price and carbon intensity|`data/processed/hourly.parquet` (`ptf_try`, `ci`, `ci_planned`)|TL/kWh = `ptf_try` / 1000; kg CO₂/kWh; `ci_planned` is the intensity planned from KGÜP (from 2023)|
+|Price and carbon intensity|`data/processed/hourly.parquet` (`ptf_try`, `ci`, `ci_licensed_only`, `ci_planned`)|TL/kWh = `ptf_try` / 1000; kg CO₂/kWh. `ci` scores decisions; strategies see only `ci_licensed_only` or `ci_planned` (KGÜP, from 2023)|
 |Job duration and energy per GPU setting|`test/shelly-plug-test/results/job_profile.csv`|one row per setting of the chosen job|
 
 ## Options
@@ -42,11 +45,14 @@ Needs `pandas`, `numpy`, `pyarrow` (root `requirements.txt`) and `pytest` for th
 |`--step-min`|15|spacing of candidate start times|
 |`--carbon-info`|`naive`|what forecast strategies know about carbon intensity: `naive`, `planned` (KGÜP) or `actual` (hindsight)|
 |`--plan-publish-hour`|23|local hour by which the next day's KGÜP plan is published (for `planned`)|
+|`--duration-margin`|0|safety buffer: strategies plan with durations this fraction longer (0.1 = 10%); deadlines are checked with the measured durations|
 
 ## What a strategy knows
 
 * **Price:** the day-ahead price (PTF) is assumed known once published, at 14:00 for the next day. A job arriving at 18:00 therefore knows the price until the end of the next day. Hours beyond that use the same hour of the latest known day.
-* **Carbon intensity:** `naive` uses the same hour of the latest day already observed (persistence). `planned` uses `ci_planned` for the hours whose KGÜP plan is published at arrival, and the persistence forecast for the rest. The next day's plan is assumed published by 23:00 (it has been seen online around 22:15; the first publication time is still being checked), so a job arriving at 18:00 knows the plan until midnight but not for the night after.
+* **Carbon intensity:** the actual `ci` is **not** known at decision time, because its unlicensed-generation part (`ren-ul-gen`) is published 1.5–2 months late. It is used only to score decisions.
+  * `naive` repeats the same hour of the latest observed day of `ci_licensed_only`, which is computed from real-time licensed generation only.
+  * `planned` uses `ci_planned` for the hours whose KGÜP plan is published at arrival, and repeats the same hour of the latest published plan for later hours. The next day's plan is assumed published by 23:00 (it has been seen online around 22:15; the first publication time is still being checked), so a job arriving at 18:00 knows the plan until midnight, and uses today's plan for the night after. A missing plan value is an error, not a silent fallback; `ci_planned` starts in 2023.
 * **Oracle:** uses the actual values. It is a hindsight upper bound and not a deployable method.
 
 ## Strategies
