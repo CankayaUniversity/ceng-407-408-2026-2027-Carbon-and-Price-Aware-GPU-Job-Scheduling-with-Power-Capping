@@ -1,0 +1,64 @@
+{
+  "run_id": "20261205T185229Z_idle11_base2",
+  "label": "idle11_base2",
+  "note": "issue 11: baseline again: brightness 50, Performance, 144 Hz",
+  "start_utc": "2026-12-05T18:52:29.212+00:00",
+  "args": {
+    "ip": "<plug>",
+    "label": "idle11_base2",
+    "interval": 1.0,
+    "duration": 200.0,
+    "outdir": "data/raw",
+    "gpu_index": 0,
+    "no_gpu": true,
+    "stop_file": null,
+    "note": "issue 11: baseline again: brightness 50, Performance, 144 Hz"
+  },
+  "os": "Windows-11-10.0.26300-SP0",
+  "python": "3.15.2 (tags/v3.15.2:5e58eaa, Oct 25 2026, 17:27:03) [MSC v.1951 64 bit (AMD64)]",
+  "cpu_logical": 20,
+  "gpu": null,
+  "shelly": {
+    "model": "S3PL-30110EU",
+    "gen": 3,
+    "fw_id": "20251209-070625/geeb7eab",
+    "ver": "1.8.99-plugmg3prod0",
+    "app": "PlugMG3"
+  },
+  "battery": {
+    "psutil_percent": 80,
+    "psutil_plugged": true,
+    "full_charged_mwh": "51973",
+    "design_mwh": null
+  },
+  "time_sync_start": "Leap Indicator: 3(not synchronized)\nStratum: 0 (unspecified)\nPrecision: -23 (119.209ns per tick)\nRoot Delay: 0.0645558s\nRoot Dispersion: 11.1244622s\nReferenceId: 0x00000000 (unspecified)\nLast Successful Sync Time: 5.12.2026 14:22:32\nSource: time.windows.com,0x9 \nPoll Interval: 10 (1024s)",
+  "environment": {
+    "brightness_pct": "50",
+    "power_scheme": "Power Scheme GUID: 27fa6203-3987-4dcc-918d-748559d549ec  (Performance)",
+    "power_mode_overlay": "ded574b5-45a0-4f42-8737-46345c09c238",
+    "refresh_hz": "144"
+  },
+  "end_utc": "2026-12-05T18:55:50.958+00:00",
+  "stop_reason": "duration",
+  "missed_slots": 0,
+  "event_counts": {},
+  "time_sync_end": "Leap Indicator: 3(not synchronized)\nStratum: 0 (unspecified)\nPrecision: -23 (119.209ns per tick)\nRoot Delay: 0.0645558s\nRoot Dispersion: 11.1244622s\nReferenceId: 0x00000000 (unspecified)\nLast Successful Sync Time: 5.12.2026 14:22:32\nSource: time.windows.com,0x9 \nPoll Interval: 10 (1024s)",
+  "summary": {
+    "n_samples": 200,
+    "duration_s": 198.998,
+    "wall_wh_counter": 1.666,
+    "wall_wh_trapz": 1.5089,
+    "wall_trapz_covered_s": 199.0,
+    "wall_gaps_excluded_s": [],
+    "wall_samples_ok": 200,
+    "wall_w_mean": 27.41,
+    "wall_w_max": 68.9,
+    "gpu_wh_counter": null,
+    "bat_delta_mwh": 0,
+    "bat_discharging_samples": 0,
+    "bat_discharge_mw_max": 0,
+    "bat_charging_samples": 0,
+    "slot_late_ms_max": 2.5,
+    "slot_late_ms_mean": 0.43
+  }
+}

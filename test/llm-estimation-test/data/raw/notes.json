@@ -30,5 +30,45 @@
     "valid": true,
     "idle_skip_s": 20,
     "reason": "Reference idle (5 Dec) for the LLM prefill/decode blocks, taken right before them; NVML off, apps closed"
+  },
+  "20261205T180825Z_idle11_base1": {
+    "valid": true,
+    "idle_skip_s": 20,
+    "reason": "Issue #11 baseline (start): brightness 50%, Performance plan, 144 Hz"
+  },
+  "20261205T181207Z_idle11_bright30": {
+    "valid": true,
+    "idle_skip_s": 20,
+    "reason": "Issue #11: brightness 30% (22 Nov setting), rest as baseline"
+  },
+  "20261205T181550Z_idle11_bright0": {
+    "valid": true,
+    "idle_skip_s": 20,
+    "reason": "Issue #11: brightness 0%, rest as baseline"
+  },
+  "20261205T181937Z_idle11_screenoff": {
+    "valid": true,
+    "idle_skip_s": 20,
+    "reason": "Issue #11: display turned off by the script (SC_MONITORPOWER) about 22 s after start; brightness setting 50%"
+  },
+  "20261205T183412Z_idle11_balanced": {
+    "valid": true,
+    "idle_skip_s": 20,
+    "reason": "Issue #11: Windows Balanced power plan (brightness followed the plan: 37%)"
+  },
+  "20261205T184555Z_idle11_60hz": {
+    "valid": true,
+    "idle_skip_s": 20,
+    "reason": "Issue #11: refresh rate 60 Hz, rest as baseline"
+  },
+  "20261205T185229Z_idle11_base2": {
+    "valid": true,
+    "idle_skip_s": 20,
+    "reason": "Issue #11 baseline (end): same settings as base1"
+  },
+  "20261205T190016Z_idle11_dgpu_off": {
+    "valid": false,
+    "idle_skip_s": 20,
+    "reason": "Not a normal idle (GPU disabled). Issue #11: NVIDIA GPU disabled in Device Manager. Idle rose to 40.6 W: without its driver the GPU is not put into its low-power state. Shows that the GPU power state alone can move idle by about 13 W"
   }
 }
