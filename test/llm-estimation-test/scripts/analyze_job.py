@@ -50,8 +50,9 @@ def window_analysis(rows, job, idle_w):
   gpu_e = [num(r["gpu_energy_j"]) for r in win if num(r["gpu_energy_j"])]
   reasons = sorted({r["gpu_clk_reasons"] for r in win if r["gpu_clk_reasons"]})
   out = {
-      "tag": job["tag"], "iters": job["iters"], "duration_s": round(dur, 1),
-      "tflops": job["tflops"], "n_samples": len(win),
+      "tag": job["tag"], "iters": job.get("iters"),
+      "duration_s": round(dur, 1), "tflops": job.get("tflops"),
+      "n_samples": len(win),
       "wall_w_mean_median": stat("wall_w"),
       "gpu_w_mean_median": stat("gpu_w_from_energy"),
       "gpu_temp_c_mean_median": stat("gpu_temp_c"),
@@ -67,8 +68,9 @@ def window_analysis(rows, job, idle_w):
       "bat_discharging_samples": sum(1 for r in win
                                      if r["bat_discharging"] == "1"),
   }
-  out["net_wh_per_1000_iters"] = round(
-      out["wall_wh_net"] / job["iters"] * 1000, 4)
+  out["net_wh_per_1000_iters"] = (
+      round(out["wall_wh_net"] / job["iters"] * 1000, 4)
+      if job.get("iters") else None)
   return out
 
 

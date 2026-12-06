@@ -21,5 +21,14 @@
     "valid": true,
     "idle_skip_s": 20,
     "reason": "Reference idle (22 Nov): 15.1 W, 13 W lower than 18 Nov. Settings read after the run: brightness 30%, Performance plan, 144 Hz"
+  },
+  "20261205T161854Z_idle_nogpu": {
+    "valid": false,
+    "reason": "Person used the laptop (screenshots, window switching) during the first ~140 s; last 100 s average 28.8 W"
+  },
+  "20261205T165317Z_idle_nogpu": {
+    "valid": true,
+    "idle_skip_s": 20,
+    "reason": "Reference idle (5 Dec) for the LLM prefill/decode blocks, taken right before them; NVML off, apps closed"
   }
 }
