@@ -5,8 +5,8 @@ and prediction use the standard library.
 
 ```powershell
 $archive = "$env:USERPROFILE\Downloads\co2re_detail_logs_20261207.zip"
-python src/job_profiler/job_profiler.py train --archive $archive --model data/processed/co2re_job_model.json --report data/processed/co2re_job_validation.json
-python src/job_profiler/job_profiler.py predict --model data/processed/co2re_job_model.json --task summarize --prompt-tokens 600 --csv data/processed/co2re_job_example.csv
+python src/job_profiler/job_profiler.py train --archive $archive --model src/job_profiler/co2re_job_model.json --report src/job_profiler/co2re_job_validation.json
+python src/job_profiler/job_profiler.py predict --model src/job_profiler/co2re_job_model.json --task summarize --prompt-tokens 600 --csv src/job_profiler/co2re_job_example.csv
 ```
 
 `--prompt-tokens` includes the rendered instruction and chat template. Use
@@ -17,22 +17,11 @@ For sequential requests, `--requests-json` takes a list of
 Use JSON null to infer the output length or use the measured task's cap.
 
 The experiment documentation specifies Qwen3.5-9B Q4_K_M GGUF under llama.cpp
-with one slot and 4096 context tokens. The measured summaries record
-`max_tokens=160` for summarization. With that server running locally,
-`--summary-text document.txt` uses the model's tokenizer and chat template
-and checks the server's effective context. Server APIs are described in the
-[llama.cpp server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).
-
-Offline paragraph planning takes same-tokenizer paragraph counts with
-separator overhead and separate frame counts for the summary and merge.
-Split any overlong paragraph into tokenizer-counted spans. For example,
-`--paragraph-tokens 2600 2600 2600 --frame-tokens 60 --merge-frame-tokens 70
---merge-cap 300` plans four requests and estimates 600 output tokens. Set
-`--merge-cap` to the actual limit used for merge requests. The default 160
-rejects that example because its final request estimates 300 tokens. Hierarchical
-merges shorten groups of intermediate estimates when the final input is too large.
-These are planning budgets. Recheck the rendered merge prompt with the summaries
-that actually arrive. The training archive covers single requests only.
+with one slot and 4096 context tokens. The measured summarization requests used a 160-token output limit. For a
+job with multiple requests, supply the already planned token counts via
+`--requests-json`. Validation covers individual documents and repeated batches
+of independent requests. Long-document split-and-merge workflows need their
+own measurements.
 
 ## Validation
 
@@ -57,14 +46,14 @@ tokens. The linear budget was selected for classify and summarize because it
 improved duration MAE across all six settings. Synth uses the mean budget.
 The JSON report contains per-task, per-setting duration, output and run MAEs.
 
-## Estimated wall energy
+## Estimated energy
 
 All 54 measured runs match raw Shelly traces by manifest run ID. For each
 task and setting, the model averages the three time-weighted load powers.
 Energy estimates use watts times predicted seconds divided by 3600 for Wh
-and 3,600,000 for kWh. The default is whole-system wall energy.
-For above-idle estimates use --energy-basis above_idle. The repository
-job profile supplies the idle baseline for matching job and setting rows.
+and 3,600,000 for kWh. The default, `above_idle`, subtracts the matching idle
+baseline from the repository job profile before multiplying by duration.
+Use `--energy-basis wall` for whole-system wall energy.
 The model assumes comparable average power at other batch sizes. Independent
 validation at different batch sizes remains necessary.
 

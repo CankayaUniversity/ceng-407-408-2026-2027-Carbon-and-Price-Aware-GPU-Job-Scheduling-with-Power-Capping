@@ -9,19 +9,13 @@ from io import TextIOWrapper
 import json
 from math import isfinite
 from pathlib import Path
-import re
 from statistics import mean, median
-from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 
 CLOCKS = ("900", "1200", "1500", "1800", "2100", "full")
 EXPECTED = {"classify": 480, "summarize": 120, "synth": 32}
 CONTEXT = 4096
-SUMMARY_PROMPT = (
-    "Summarize this customer complaint in exactly three sentences for a case handler: "
-    "what happened, what the customer wants, and any amounts or dates."
-)
 REPO = Path(__file__).resolve().parents[2]
 SHELLY = REPO / "test/shelly-plug-test"
 
@@ -267,59 +261,7 @@ def train(archive, meter_dir, proxy_path):
     return model, report
 
 
-def plan_summary(paragraph_tokens, frame, merge_frame, intermediate=100, final_per_chunk=100,
-                 output_cap=160, merge_cap=160, context=CONTEXT):
-    """Plan token budgets from counts made with the experiment's tokenizer.
-
-    Frame counts include chat template, instructions and per-summary separators.
-    Overlong paragraphs require earlier splitting into tokenizer-counted spans.
-    """
-    if not paragraph_tokens or any(x <= 0 for x in paragraph_tokens):
-        raise ValueError("Supply positive paragraph token counts")
-    if min(frame, merge_frame) < 0 or not 1 <= intermediate <= output_cap or final_per_chunk < 1:
-        raise ValueError("Invalid framing or output budget")
-    if sum(paragraph_tokens) + frame + output_cap <= context:
-        return [(sum(paragraph_tokens) + frame, None, output_cap)]
-    budget = context - frame - output_cap
-    chunks, current = [], 0
-    for length in paragraph_tokens:
-        if length > budget:
-            raise ValueError("Split the overlong paragraph into tokenizer-counted spans first")
-        if current + length > budget:
-            chunks.append(current)
-            current = 0
-        current += length
-    chunks.append(current)
-    requests = [(length + frame, intermediate, output_cap) for length in chunks]
-    pending = [intermediate] * len(chunks)
-    final = final_per_chunk * len(chunks)
-    if final > merge_cap or merge_frame + final >= context:
-        raise ValueError(f"Final target {final} requires a verified server output cap and context space")
-    while sum(pending) + merge_frame + final > context:
-        next_round = []
-        while pending:
-            count, size = 0, 0
-            for length in pending:
-                if size + length + merge_frame + merge_cap > context:
-                    break
-                size += length
-                count += 1
-            if count < 2:
-                next_round.append(pending[0])
-                pending = pending[1:]
-                continue
-            reduced = min(intermediate, merge_cap, size - 1)
-            requests.append((size + merge_frame, reduced, merge_cap))
-            next_round.append(reduced)
-            pending = pending[count:]
-        if len(next_round) >= len(chunks):
-            raise ValueError("Merge context cannot combine at least two intermediate outputs")
-        chunks = next_round
-        pending = next_round
-    return requests + [(sum(pending) + merge_frame, final, merge_cap)]
-
-
-def predict(model, task, requests, job=None, energy_basis="wall"):
+def predict(model, task, requests, job=None, energy_basis="above_idle"):
     if model["version"] != 1 or not requests or energy_basis not in ("wall", "above_idle"):
         raise ValueError("Invalid model version, request list or energy basis")
     profile = model["tasks"][task]
@@ -354,31 +296,6 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
-def server_tokenizer(port, context):
-    """Verify the local llama.cpp server context and count rendered chat prompts."""
-    def call(endpoint, payload=None):
-        data = json.dumps(payload).encode() if payload is not None else None
-        request = Request(f"http://localhost:{port}/{endpoint}", data=data,
-                          headers={"Content-Type": "application/json"})
-        with urlopen(request, timeout=10) as response:
-            return json.load(response)
-
-    props = call("props")
-    if props["default_generation_settings"]["n_ctx"] != context:
-        raise ValueError(f"Expected effective per-slot context of {context} tokens")
-    name = props.get("model_path", "").replace("-", "").replace(".", "").lower()
-    if "qwen359b" not in name or "q4_k_m" not in name:
-        raise ValueError("Expected the Qwen3.5-9B Q4_K_M GGUF from the experiment")
-
-    def count(text, instruction=SUMMARY_PROMPT):
-        rendered = call("apply-template", {"messages": [
-            {"role": "system", "content": instruction}, {"role": "user", "content": text}
-        ], "chat_template_kwargs": {"enable_thinking": False}})["prompt"]
-        return len(call("tokenize", {"content": rendered, "add_special": True})["tokens"])
-
-    return count
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -394,16 +311,8 @@ def main():
     inputs = inference.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--prompt-tokens", type=int)
     inputs.add_argument("--requests-json", type=Path, help="List of [prompt tokens, output estimate, server cap]")
-    inputs.add_argument("--paragraph-tokens", type=int, nargs="+")
-    inputs.add_argument("--summary-text", type=Path)
-    inference.add_argument("--llama-port", type=int, default=8080)
     inference.add_argument("--output-tokens", type=int)
-    inference.add_argument("--frame-tokens", type=int)
-    inference.add_argument("--merge-frame-tokens", type=int)
-    inference.add_argument("--intermediate-tokens", type=int, default=100)
-    inference.add_argument("--final-tokens-per-chunk", type=int, default=100)
-    inference.add_argument("--merge-cap", type=int, default=160)
-    inference.add_argument("--energy-basis", choices=("wall", "above_idle"), default="wall")
+    inference.add_argument("--energy-basis", choices=("wall", "above_idle"), default="above_idle")
     inference.add_argument("--csv", type=Path)
     args = parser.parse_args()
     if args.command == "train":
@@ -414,34 +323,6 @@ def main():
     model = json.loads(args.model.read_text(encoding="utf-8"))
     if args.requests_json:
         requests = json.loads(args.requests_json.read_text(encoding="utf-8-sig"))
-    elif args.summary_text:
-        if args.task != "summarize":
-            parser.error("Text input uses the measured summarize prompt")
-        context = model["context_tokens"]
-        cap = model["tasks"]["summarize"]["output_cap"]
-        count = server_tokenizer(args.llama_port, context)
-        text = args.summary_text.read_text(encoding="utf-8-sig").strip()
-        if not text:
-            parser.error("The document is empty")
-        full_prompt = count(text)
-        if full_prompt + cap <= context:
-            requests = [(full_prompt, args.output_tokens, cap)]
-        else:
-            merge_instruction = "Combine the intermediate summaries into one coherent summary."
-            paragraphs = re.split(r"\n\s*\n", text)
-            frame = count("")
-            # Count the separator with each piece to budget for joining paragraphs.
-            lengths = [max(1, count(paragraph + "\n\n") - frame) for paragraph in paragraphs]
-            merge_frame = count("", merge_instruction) + 16
-            requests = plan_summary(lengths, frame, merge_frame, args.intermediate_tokens,
-                                    args.final_tokens_per_chunk, cap, args.merge_cap, context)
-    elif args.paragraph_tokens:
-        if args.task != "summarize" or args.frame_tokens is None or args.merge_frame_tokens is None:
-            parser.error("Paragraph planning requires summarize and both template-inclusive frame counts")
-        requests = plan_summary(args.paragraph_tokens, args.frame_tokens, args.merge_frame_tokens,
-                                args.intermediate_tokens, args.final_tokens_per_chunk,
-                                model["tasks"]["summarize"]["output_cap"], args.merge_cap,
-                                model["context_tokens"])
     else:
         requests = [(args.prompt_tokens, args.output_tokens, None)]
     rows = predict(model, args.task, requests, energy_basis=args.energy_basis)
