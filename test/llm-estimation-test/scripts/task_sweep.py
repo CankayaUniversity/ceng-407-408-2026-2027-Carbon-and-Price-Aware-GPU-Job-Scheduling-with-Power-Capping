@@ -193,6 +193,9 @@ def main():
       w.writeheader()
       w.writerows(plan)
   write_plan()
+  if all(r["status"] == "done" for r in plan):
+    print(f"Sweep {a.name} is already complete.")
+    return
 
   _, passed = control(a)
   if not passed:
