@@ -12,6 +12,11 @@ This protocol fixes how CO₂RE measures the energy of a GPU job, so that result
 | Language model | llama.cpp build b11960, Qwen3.5-9B Q4_K_M, all layers on the GPU, started once before the sweep: `llama-server -m <MODEL_PATH> -ngl 99 -c 4096 --parallel 1 --seed 42 --jinja --host 127.0.0.1 --port 8080` |
 | Device id | a neutral id per computer (`pc-1`, `pc-2`, …). No computer model names in file names or logs. |
 
+**On a new computer**, check three things once before the first sweep:
+- **Idle with and without NVML.** Measure idle twice, once while NVML is read every second and once without it. If the two differ, NVML keeps the GPU awake on that computer: measure idle without NVML and use that value instead of the `idle1` phase. *(On the second laptop NVML polling raised idle from about 28 W to 60 W, which would make `above_idle_wh` far too small.)*
+- **Clocks.** Run one job at full speed and read its mean GPU clock. Lock only clocks below it; a lock above the full-speed clock gives the same result as `full`. *(The second laptop's GPU runs at about 1450 MHz at full speed because of its power limit, so 1800 and 2100 MHz are not useful there.)*
+- **Model.** If Qwen3.5-9B Q4_K_M does not fit in the GPU memory, use a smaller model of the same family (e.g. Qwen3.5-4B Q4_K_M) and write it in the notes and the job description. Results of different models are not compared directly.
+
 ## 2. Before a sweep
 
 **Computer**
@@ -19,6 +24,7 @@ This protocol fixes how CO₂RE measures the energy of a GPU job, so that result
 - Power plan fixed and the same for the whole sweep (note which).
 - Screen brightness fixed; adaptive brightness off; "turn off screen" and "sleep" set to **Never**. *(A dimmed screen lowered the rest of the system by about 5 W and invalidated a whole sweep.)*
 - Browser closed; cloud sync and Windows updates paused; no other programs started during the sweep. *(A browser on the GPU raised idle power to about 41 W.)*
+- Wi-Fi stays on: the plug is read over the local network. With sync and updates paused, the network stays quiet.
 - Clock synchronised with internet time (NTP), so that logs from different devices line up.
 
 **Room and timing**
@@ -31,7 +37,7 @@ This protocol fixes how CO₂RE measures the energy of a GPU job, so that result
 
 ## 3. Sweep design
 
-- **Settings:** locked clocks `900 1200 1500 1800 2100` MHz and unlocked `full`. Another computer uses the clocks its GPU supports, with `full` always included.
+- **Settings:** locked clocks `900 1200 1500 1800 2100` MHz and unlocked `full`. Another computer uses the clocks below its own full-speed clock (see *On a new computer*), with `full` always included.
 - **Repeats:** 3 per setting, in a shuffled order with seed 42 (`sweep.py` writes the order into the plan file). *(Warm-up and room temperature then do not pile up on one setting.)*
 - **Same work in every run:** one complete task file, or a fixed number of matrix multiplications.
 - **Plan file:** a new name for every sweep (`<task>_plan.csv`; a repeat gets `_v2`). Running the same command again resumes an interrupted sweep.
@@ -56,6 +62,8 @@ This protocol fixes how CO₂RE measures the energy of a GPU job, so that result
 | Control run fails | no sweep; find the cause (battery, background program, room) and run it again |
 | Output differs from the full-speed reference | the run is not comparable; investigate before using the sweep |
 | Known disturbance during the sweep (screen, program, power plan) | repeat the **whole sweep** in one session with a new plan file; keep the old raw files and document why they are excluded |
+
+**Data recorded before this protocol** (before December 2026, e.g. the second laptop's first tests) has no control run and no cool-down. It is kept, exported in the same file format where possible, and marked as such in the README of its folder.
 
 ## 7. After a sweep
 
