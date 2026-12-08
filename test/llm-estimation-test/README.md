@@ -137,40 +137,48 @@ Idle was 28.1 W on 18 Nov and 15.1 W on 22 Nov. To find the cause, idle was meas
 - Disabling the NVIDIA GPU **raised** idle by about 13 W: without its driver the GPU is not put into its low-power state. In normal idle Windows reports the GPU in D3 (sleep). The GPU power state can therefore move idle by about the size of the gap, but this test cannot show what was different on 22 Nov.
 - **Conclusion:** the 15.1 W of 22 Nov was not reproduced in 9 valid idle runs on two other days (25–29 W). It is treated as a one-off. Idle is measured in every session, and gross energy, which does not depend on idle, is used when comparing days.
 
-## Test 4: real LLM tasks per GPU clock, same protocol as pc-1 (7 Dec)
+## Test 4: real LLM tasks per GPU clock, same protocol as pc-1 (7–8 Dec)
 
-The classification (480 complaints) and synthetic-data (32 complaints) tasks of `test/shelly-plug-test`, with the same task files, the same `run_tasks.py` and the same llama-server settings (temperature 0, seed 42, thinking off, `-c 4096 --parallel 1`), on this laptop with Qwen3.5-4B Q4_K_M. `scripts/task_sweep.py` follows `MEASUREMENT_PROTOCOL.md`: control run (±5%), warm-up, cool below 50 °C, 30 s idle before and after, 3 repeats per clock in shuffled order (seed 42), plan file. Both control runs passed (+0.8%, +2.2% against this laptop's reference of 2.006 Wh). The results are computed with the analysis functions of `shelly-plug-test/scripts/analyze_sweep.py` (imported, not copied), so both laptops use the same formulas.
+The classification (480 complaints), summarization (120) and synthetic-data (32) tasks of `test/shelly-plug-test`, with the same task files, the same `run_tasks.py` and the same llama-server settings (temperature 0, seed 42, thinking off, `-c 4096 --parallel 1`), on this laptop with Qwen3.5-4B Q4_K_M. `scripts/task_sweep.py` follows `MEASUREMENT_PROTOCOL.md`: control run (±5%), warm-up, cool below 50 °C, 30 s idle before and after, 3 repeats per clock in shuffled order (seed 42), plan file. All three control runs passed (+0.8%, +2.2%, −1.6% against this laptop's reference of 2.006 Wh). The results are computed with the analysis functions of `shelly-plug-test/scripts/analyze_sweep.py` (imported, not copied), so both laptops use the same formulas.
 
 Wall energy / duration relative to full speed, means of 3 runs:
 
-| GPU clock | Classification pc-2 | Classification pc-1 | Synthetic data pc-2 | Synthetic data pc-1 |
-|---|---|---|---|---|
-| 900 MHz | +10% / +31% | +5% / +68% | +3% / +25% | −6% / +37% |
-| 1200 MHz | +2% / +10% | −10% / +37% | −4% / +4% | −20% / +11% |
-| 1500 MHz | +2% / +1% | −15% / +20% | −1% / −1% | −19% / +5% |
-| full speed (duration) | 127 s (1514 MHz) | 184 s (2404 MHz) | 99 s (1328 MHz) | 203 s (2212 MHz) |
-| tokens per job (input / output) | 129,967 / 2,579 | 129,967 / 2,661 | 2,506 / 6,509 | 2,506 / 8,416 |
+| GPU clock | Classification pc-2 | pc-1 | Summarization pc-2 | pc-1 | Synthetic data pc-2 | pc-1 |
+|---|---|---|---|---|---|---|
+| 900 MHz | +10% / +31% | +5% / +68% | +6% / +26% | −9% / +44% | +3% / +25% | −6% / +37% |
+| 1200 MHz | +2% / +10% | −10% / +37% | −0% / +4% | −23% / +16% | −4% / +4% | −20% / +11% |
+| 1500 MHz | +2% / +1% | −15% / +20% | +1% / +1% | −23% / +7% | −1% / −1% | −19% / +5% |
+| full speed (duration) | 127 s (1514 MHz) | 184 s (2404 MHz) | 246 s (1288 MHz) | 391 s (2335 MHz) | 99 s (1328 MHz) | 203 s (2212 MHz) |
+| tokens (input / output) | 129,967 / 2,579 | 129,967 / 2,661 | 67,970 / 14,269 | 67,970 / 14,518 | 2,506 / 6,509 | 2,506 / 8,416 |
 
 ![pc-1 vs pc-2](results/task_sweeps/compare_pc1_pc2.png)
 
-Prefill (input) and decode (output) speed from the per-request times of `run_tasks.py`:
+Prefill (input) and decode (output) speed on pc-2, from the per-request times of `run_tasks.py` (% = longer than at full speed):
 
-| GPU clock | Classification prefill | decode | Synthetic data prefill | decode |
-|---|---|---|---|---|
-| 900 MHz | 1160 t/s (+39%) | 64 t/s (+26%) | 579 t/s (+28%) | 56 t/s (+27%) |
-| 1200 MHz | 1414 t/s (+14%) | 77 t/s (+5%) | 657 t/s (+13%) | 68 t/s (+4%) |
-| 1500 MHz | 1572 t/s (+2%) | 81 t/s (+0%) | 730 t/s (+1%) | 71 t/s (−0%) |
-| full | 1607 t/s | 81 t/s | 740 t/s | 71 t/s |
+| GPU clock | Classification prefill / decode | Summarization prefill / decode | Synthetic data prefill / decode |
+|---|---|---|---|
+| 900 MHz | 1160 t/s (+39%) / 64 t/s (+26%) | 1394 t/s (+42%) / 56 t/s (+24%) | 579 t/s (+28%) / 56 t/s (+27%) |
+| 1200 MHz | 1414 t/s (+14%) / 77 t/s (+5%) | 1715 t/s (+16%) / 67 t/s (+2%) | 657 t/s (+13%) / 68 t/s (+4%) |
+| 1500 MHz | 1572 t/s (+2%) / 81 t/s (+0%) | 1923 t/s (+3%) / 69 t/s (+0%) | 730 t/s (+1%) / 71 t/s (−0%) |
+| full | 1607 t/s / 81 t/s | 1984 t/s / 69 t/s | 740 t/s / 71 t/s |
 
-(% = longer prefill/decode time than at full speed.)
+- **Lower clocks save no wall energy on this laptop.** The only saving is 1200 MHz for synthetic data (−4%, small but larger than the spread of the repeats, sd ≈ 0.03 Wh); for classification and summarization 1200 and 1500 MHz are within the spread of full speed and 900 MHz uses 6–10% more. On pc-1 the same tasks save 10–23% at 1200–1500 MHz. The reason is the full-speed clock: this GPU is power-limited to about 1290–1510 MHz at full speed, so 1500 MHz changes almost nothing and lower clocks only make the job longer while the rest of the laptop keeps drawing power. pc-1 runs at 2200–2400 MHz at full speed, where lowering the clock cuts much more GPU power.
+- **GPU energy alone falls on both** (pc-2 at 1200 MHz: classification −16%, synthetic data −7%, summarization −4%), so a GPU-only meter would show savings that the wall meter does not. (These use pc-1's formula, power readings × time. NVML's energy counter gives about 10% less GPU energy on this laptop and smaller savings, e.g. −13% and −6%. Duration and wall energy agree within 1% with this folder's own formulas.)
+- **Input-heavy work slows down more (H3), on both laptops.** At 1200 MHz on pc-2: classification (2% output tokens) +10%, summarization (17%) +4.2%, synthetic data (72%) +3.7%; pc-1 has the same order (+37%, +16%, +11%). Inside the requests prefill slows by 13–16% and decode by 2–5%, close to Test 3 (+18.5% / +4.8%).
+- At every clock all answers were identical to the first full-speed run (480/480, 120/120, 32/32, `results/task_sweeps/<task>_output_check.csv`).
+- **Token model** (`results/task_sweeps/<task>_tokens.csv`): duration ≈ a · input + b · output + c · requests. At full speed a = 0.50–0.62 s per 1k input tokens (1.35 s for the short prompts of synthetic data), b = 12.3–14.5 s per 1k output tokens, c = 0.03–0.09 s per request.
+- **Battery:** a few samples per run show the battery topping up (at most 9 W for a few seconds, 0.03 Wh per sweep, under 0.1% of the energy); no discharging.
+- **Idle:** `idle_w` follows pc-1's definition (idle1 phases of the sweep, 26.1–26.7 W). With llama-server running the GPU is not in its deep sleep state, so NVML polling does not raise idle here (unlike Test 3). The separate NVML-off idle runs (`*_nvml_off` columns, same day as the sweep) were 34.5 W on 7 Dec (right after setup, unsteady) and 16.8 W on 8 Dec, with the same brightness, power plan and refresh rate; this is close to the 15.1 W of 22 Nov and shows again that idle on this laptop can move by more than 10 W between days (issue #11). The % changes with the NVML-off idle differ by at most 2 points.
 
-- **Lower clocks save no wall energy on this laptop.** The only saving is 1200 MHz for synthetic data (−4%, small but larger than the spread of the repeats, sd ≈ 0.03 Wh); for classification 1200 and 1500 MHz are within the spread of full speed (sd 0.17 Wh) and 900 MHz uses 10% more. On pc-1 the same tasks save 10–20% at 1200–1500 MHz. The reason is the full-speed clock: this GPU is power-limited to about 1330–1510 MHz at full speed, so 1500 MHz changes almost nothing and lower clocks only make the job longer while the rest of the laptop keeps drawing power. pc-1 runs at 2200–2400 MHz at full speed, where lowering the clock cuts much more GPU power.
-- **GPU energy alone falls on both** (pc-2 classification −16%, synthetic data −7% at 1200 MHz), so a GPU-only meter would show savings that the wall meter does not. (These use pc-1's formula, power readings × time. NVML's energy counter gives 10% less GPU energy on this laptop and smaller savings: −13% and −6%. Duration and wall energy agree within 1% with this folder's own formulas.)
-- **Input-heavy work slows down more (H3), on both laptops.** At 1200 MHz classification (2% output tokens) is +10% slower, synthetic data (72% output tokens) +4%. Inside the requests prefill slows by 13–14% and decode by 4–5%, close to Test 3 (+18.5% / +4.8%).
-- At every clock all answers were identical to the first full-speed run (480/480 and 32/32, `results/task_sweeps/<task>_output_check.csv`).
-- **Token model** (`results/task_sweeps/<task>_tokens.csv`): duration ≈ a · input + b · output + c · requests. At full speed a = 0.62 s per 1k input tokens (classification) and 1.35 s (synthetic data, short prompts are slower per token), b = 12.3–14.2 s per 1k output tokens, c = 0.03–0.09 s per request.
-- **Idle:** `idle_w` follows pc-1's definition (idle1 phases of the sweep, 26.4 / 26.7 W). The separate idle run with NVML off was 34.5 W this time (taken right after setup, unsteady), so the observer effect of Test 3 did not show here: with llama-server running the GPU is not in its deep sleep state anyway. The `*_nvml_off` columns use that value; the % changes differ by at most 2 points.
-- Summarization was not measured yet (about 3 more hours).
+**Scheduler simulation with both profiles.** `task_analysis.py` writes `results/task_sweeps/job_profile_pc-2.csv` with `shelly-plug-test`'s `build_job_profile.py` function (same job names and columns). `src/simulation/simulate.py --size 10` (cost objective, marginal energy, 1 Oct 2025 – 30 Sep 2026) was run with each profile; savings against `immediate`:
+
+| Job | pc-1 `clock_only` energy | pc-1 `joint` cost | pc-2 `clock_only` energy | pc-2 `joint` cost | `time_only` cost (both) |
+|---|---|---|---|---|---|
+| classification | −23% | −60% | −0% | −48% | −48% |
+| summarization | −30% | −62% | −1% | −48% | −46% / −48% |
+| synthetic data | −26% | −61% | −5% | −50% | −48% |
+
+On pc-1 the scheduler saves by lowering the clock and by choosing the time; on pc-2 almost all of the saving comes from the time, and `joint` mostly keeps full speed. The same scheduler makes different choices on the two laptops because it reads each laptop's profile, so **profiles should be kept per device and not averaged**.
 
 ## Job profile (scheduler input)
 
@@ -226,7 +234,7 @@ results/                          summary tables computed from data/raw
 | `llm_token_profile.py` | Per-clock prefill/decode profile → `results/llm_token_profile.csv` |
 | `export_protocol_format.py` | Writes the LLM jobs in the `shelly-plug-test` file format → `results/protocol_format/` |
 | `task_sweep.py` | Protocol clock sweep of one LLM task (control run, warm-up, cool-down, 30 s idle, shuffled repeats, plan file) |
-| `task_analysis.py` | Task sweeps → `shelly-plug-test` file format, pc-1 analysis functions, tokens, answer check, pc-1 vs pc-2 → `results/task_sweeps/` |
+| `task_analysis.py` | Task sweeps → `shelly-plug-test` file format, pc-1 analysis functions, tokens, answer check, scheduler profile, pc-1 vs pc-2 → `results/task_sweeps/` |
 
 Run all commands from this folder:
 

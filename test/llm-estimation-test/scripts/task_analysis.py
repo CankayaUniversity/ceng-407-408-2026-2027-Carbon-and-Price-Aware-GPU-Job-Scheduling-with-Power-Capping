@@ -9,13 +9,15 @@ folder per run). This script:
      imported, not changed) on them -> results/task_sweeps/<task>_runs.csv and
      <task>_summary.csv, same columns as shelly-plug-test/results/
   3. adds the second idle definition of this folder: the separate idle run
-     with NVML off (columns *_nvml_off), because NVML polling raises idle power
+     with NVML off of the same day (columns *_nvml_off), because NVML polling raises idle power
      on this laptop
   4. prefill/decode speed per clock from the tokens and times of run_tasks.py
      -> results/task_sweeps/<task>_tokens.csv
   5. checks that the answers are the same at every clock (like Efe's
      <task>_output_check.csv) -> results/task_sweeps/<task>_output_check.csv
-  6. compares the % change against full speed with pc-1
+  6. job profile for the scheduler (shelly-plug-test format)
+     -> results/task_sweeps/job_profile_pc-2.csv
+  7. compares the % change against full speed with pc-1
      -> results/task_sweeps/compare_pc1_pc2.csv and compare_pc1_pc2.png
 
 Needs pandas and matplotlib (as shelly-plug-test). Run from
@@ -43,6 +45,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 EFE = os.path.normpath(os.path.join(HERE, "..", "..", "shelly-plug-test"))
 sys.path.insert(0, os.path.join(EFE, "scripts"))
 import analyze_sweep as efe  # noqa: E402
+import build_job_profile as efe_profile  # noqa: E402
 
 DEVICE = "pc-2"
 SAMPLE_COLUMNS = ["ts_utc", "device", "label", "phase", "wall_w",
@@ -150,6 +153,27 @@ def output_check(task, plan, out_root, res):
   return rows
 
 
+PROFILE_JOBS = {
+    "classify": ("llm_classify_480", "classification of 480 CFPB complaints (classify_test.jsonl)"),
+    "summarize": ("llm_summarize_120", "three-sentence summaries of 120 CFPB complaints (summarize_test.jsonl)"),
+    "synth": ("llm_synth_32", "32 synthetic CFPB-style complaints (synth_spec.jsonl)"),
+}
+
+
+def job_profile(tasks, res):
+  """Scheduler input for pc-2, same job names and columns as shelly-plug-test's
+  job_profile.csv (built with its build_job_profile.py function)."""
+  path = os.path.join(res, f"job_profile_{DEVICE}.csv")
+  with open(path, "w", newline="", encoding="utf-8") as f:
+    w = csv.writer(f, lineterminator=chr(13) + chr(10))  # CRLF, as build_job_profile.py
+    w.writerow(efe_profile.COLUMNS)
+    for task in tasks:
+      job, what = PROFILE_JOBS[task]
+      desc = f"Qwen3.5-4B Q4_K_M on {DEVICE} (RTX 3060 Laptop), {what}, llama-server, run_tasks.py"
+      w.writerows(efe_profile.profile_rows(job, task, desc, res))
+  return path
+
+
 def compare(tasks, summaries, res):
   rows = []
   for task in tasks:
@@ -215,23 +239,27 @@ def plot(df, tasks, path):
 
 def main():
   p = argparse.ArgumentParser()
-  p.add_argument("--tasks", nargs="+", default=["classify", "synth"])
+  p.add_argument("--tasks", nargs="+", default=["classify", "synth", "summarize"])
   p.add_argument("--raw", default="data/raw")
   p.add_argument("--outputs", default="outputs", help="run_tasks.py answers (not in git)")
   p.add_argument("--res", default="results/task_sweeps")
-  p.add_argument("--idle-runs", nargs="+", default=["20261207T171621Z_idle_nogpu"],
-                 help="Separate idle runs with NVML off (valid ones)")
   p.add_argument("--idle-skip-s", type=int, default=20)
   a = p.parse_args()
 
   os.makedirs(a.res, exist_ok=True)
   jobs = job_records(os.path.join(a.raw, "job_log.jsonl"))
-  idle_off = nvml_off_idle_w(a.raw, a.idle_runs, a.idle_skip_s)
-  print(f"Idle, NVML off: {idle_off:.1f} W\n")
+  with open(os.path.join(a.raw, "notes.json"), encoding="utf-8") as f:
+    notes = json.load(f)
   pd.set_option("display.width", 200)
   summaries = {}
   for task in a.tasks:
     plan = export_runs(task, a.raw, jobs, os.path.join(a.res, task))
+    # separate NVML-off idle runs of the same day as the sweep, valid in notes.json
+    day = plan[0]["run_id"][:8]
+    idle_runs = [os.path.basename(d) for d in sorted(glob.glob(os.path.join(a.raw, f"{day}T*_idle_nogpu")))
+                 if notes.get(os.path.basename(d), {}).get("valid", True)]
+    idle_off = nvml_off_idle_w(a.raw, idle_runs, a.idle_skip_s)
+    print(f"Idle, NVML off ({', '.join(idle_runs)}): {idle_off:.1f} W")
     summaries[task] = analyze(task, os.path.join(a.res, task), idle_off, a.res)
     print(f"== {task} ==  idle (Efe's definition): {summaries[task].idle_w.iloc[0]:.1f} W")
     print(summaries[task][["n", "mhz", "duration_s", "duration_ratio", "wall_energy_wh",
@@ -246,6 +274,7 @@ def main():
       print("answers identical to reference:",
             ", ".join(f"{r['label']} {r['identical']}/{r['n']}" for r in chk))
     print()
+  print("Scheduler profile:", job_profile(a.tasks, a.res))
   df = compare(a.tasks, summaries, a.res)
   plot(df, a.tasks, os.path.join(a.res, "compare_pc1_pc2.png"))
   print(df.round(1).to_string(index=False))
