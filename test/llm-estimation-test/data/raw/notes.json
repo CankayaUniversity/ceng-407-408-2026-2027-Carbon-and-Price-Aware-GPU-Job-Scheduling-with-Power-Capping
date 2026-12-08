@@ -80,5 +80,10 @@
     "valid": true,
     "idle_skip_s": 20,
     "reason": "Idle before the task sweeps, NVML off, llama-server not running yet. 34.5 W, higher than the idle1 phases of the sweeps (26-28 W at full speed): taken right after setup, CPU 7 %, wall power moving between 31 and 38 W."
+  },
+  "20261208T072238Z_idle_nogpu": {
+    "valid": true,
+    "idle_skip_s": 20,
+    "reason": "Idle before the summarize sweep, NVML off, llama-server not running yet. 16.8 W, much lower than the day before (34.5 W) with the same brightness, power plan and refresh rate; close to the 15.1 W of 22 Nov (issue #11)."
   }
 }
