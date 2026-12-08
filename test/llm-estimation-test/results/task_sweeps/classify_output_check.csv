@@ -1,0 +1,13 @@
+label,clock,reference,n,identical
+classify_1200_r1,1200,classify_full_r1,480,480
+classify_1200_r2,1200,classify_full_r1,480,480
+classify_1200_r3,1200,classify_full_r1,480,480
+classify_1500_r1,1500,classify_full_r1,480,480
+classify_1500_r2,1500,classify_full_r1,480,480
+classify_1500_r3,1500,classify_full_r1,480,480
+classify_900_r1,900,classify_full_r1,480,480
+classify_900_r2,900,classify_full_r1,480,480
+classify_900_r3,900,classify_full_r1,480,480
+classify_full_r1,full,classify_full_r1,480,480
+classify_full_r2,full,classify_full_r1,480,480
+classify_full_r3,full,classify_full_r1,480,480

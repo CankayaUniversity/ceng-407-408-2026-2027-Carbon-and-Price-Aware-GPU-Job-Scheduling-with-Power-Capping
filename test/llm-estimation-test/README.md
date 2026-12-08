@@ -137,6 +137,41 @@ Idle was 28.1 W on 18 Nov and 15.1 W on 22 Nov. To find the cause, idle was meas
 - Disabling the NVIDIA GPU **raised** idle by about 13 W: without its driver the GPU is not put into its low-power state. In normal idle Windows reports the GPU in D3 (sleep). The GPU power state can therefore move idle by about the size of the gap, but this test cannot show what was different on 22 Nov.
 - **Conclusion:** the 15.1 W of 22 Nov was not reproduced in 9 valid idle runs on two other days (25–29 W). It is treated as a one-off. Idle is measured in every session, and gross energy, which does not depend on idle, is used when comparing days.
 
+## Test 4: real LLM tasks per GPU clock, same protocol as pc-1 (7 Dec)
+
+The classification (480 complaints) and synthetic-data (32 complaints) tasks of `test/shelly-plug-test`, with the same task files, the same `run_tasks.py` and the same llama-server settings (temperature 0, seed 42, thinking off, `-c 4096 --parallel 1`), on this laptop with Qwen3.5-4B Q4_K_M. `scripts/task_sweep.py` follows `MEASUREMENT_PROTOCOL.md`: control run (±5%), warm-up, cool below 50 °C, 30 s idle before and after, 3 repeats per clock in shuffled order (seed 42), plan file. Both control runs passed (+0.8%, +2.2% against this laptop's reference of 2.006 Wh). The results are computed with the analysis functions of `shelly-plug-test/scripts/analyze_sweep.py` (imported, not copied), so both laptops use the same formulas.
+
+Wall energy / duration relative to full speed, means of 3 runs:
+
+| GPU clock | Classification pc-2 | Classification pc-1 | Synthetic data pc-2 | Synthetic data pc-1 |
+|---|---|---|---|---|
+| 900 MHz | +10% / +31% | +5% / +68% | +3% / +25% | −6% / +37% |
+| 1200 MHz | +2% / +10% | −10% / +37% | −4% / +4% | −20% / +11% |
+| 1500 MHz | +2% / +1% | −15% / +20% | −1% / −1% | −19% / +5% |
+| full speed (duration) | 127 s (1514 MHz) | 184 s (2404 MHz) | 99 s (1328 MHz) | 203 s (2212 MHz) |
+| tokens per job (input / output) | 129,967 / 2,579 | 129,967 / 2,661 | 2,506 / 6,509 | 2,506 / 8,416 |
+
+![pc-1 vs pc-2](results/task_sweeps/compare_pc1_pc2.png)
+
+Prefill (input) and decode (output) speed from the per-request times of `run_tasks.py`:
+
+| GPU clock | Classification prefill | decode | Synthetic data prefill | decode |
+|---|---|---|---|---|
+| 900 MHz | 1160 t/s (+39%) | 64 t/s (+26%) | 579 t/s (+28%) | 56 t/s (+27%) |
+| 1200 MHz | 1414 t/s (+14%) | 77 t/s (+5%) | 657 t/s (+13%) | 68 t/s (+4%) |
+| 1500 MHz | 1572 t/s (+2%) | 81 t/s (+0%) | 730 t/s (+1%) | 71 t/s (−0%) |
+| full | 1607 t/s | 81 t/s | 740 t/s | 71 t/s |
+
+(% = longer prefill/decode time than at full speed.)
+
+- **Lower clocks save no wall energy on this laptop.** The only saving is 1200 MHz for synthetic data (−4%, small but larger than the spread of the repeats, sd ≈ 0.03 Wh); for classification 1200 and 1500 MHz are within the spread of full speed (sd 0.17 Wh) and 900 MHz uses 10% more. On pc-1 the same tasks save 10–20% at 1200–1500 MHz. The reason is the full-speed clock: this GPU is power-limited to about 1330–1510 MHz at full speed, so 1500 MHz changes almost nothing and lower clocks only make the job longer while the rest of the laptop keeps drawing power. pc-1 runs at 2200–2400 MHz at full speed, where lowering the clock cuts much more GPU power.
+- **GPU energy alone falls on both** (pc-2 classification −16%, synthetic data −7% at 1200 MHz), so a GPU-only meter would show savings that the wall meter does not.
+- **Input-heavy work slows down more (H3), on both laptops.** At 1200 MHz classification (2% output tokens) is +10% slower, synthetic data (72% output tokens) +4%. Inside the requests prefill slows by 13–14% and decode by 4–5%, close to Test 3 (+18.5% / +4.8%).
+- At every clock all answers were identical to the first full-speed run (480/480 and 32/32, `results/task_sweeps/<task>_output_check.csv`).
+- **Token model** (`results/task_sweeps/<task>_tokens.csv`): duration ≈ a · input + b · output + c · requests. At full speed a = 0.62 s per 1k input tokens (classification) and 1.35 s (synthetic data, short prompts are slower per token), b = 12.3–14.2 s per 1k output tokens, c = 0.03–0.09 s per request.
+- **Idle:** `idle_w` follows pc-1's definition (idle1 phases of the sweep, 26.4 / 26.7 W). The separate idle run with NVML off was 34.5 W this time (taken right after setup, unsteady), so the observer effect of Test 3 did not show here: with llama-server running the GPU is not in its deep sleep state anyway. The `*_nvml_off` columns use that value; the % changes differ by at most 2 points.
+- Summarization was not measured yet (about 3 more hours).
+
 ## Job profile (scheduler input)
 
 The amount of work is given in the job's own unit (here: number of matrix multiplications), because duration and energy change with the GPU setting while the work does not. `results/job_profile.csv` lists duration and energy per job and GPU setting, with the same columns as `test/shelly-plug-test/results/job_profile.csv`, plus per-1000-unit columns for scaling to other job sizes.
@@ -190,6 +225,8 @@ results/                          summary tables computed from data/raw
 | `llm_block.py` | One measurement block at one GPU setting: starts the recorder, runs shuffled prefill/decode rounds, stops the recorder |
 | `llm_token_profile.py` | Per-clock prefill/decode profile → `results/llm_token_profile.csv` |
 | `export_protocol_format.py` | Writes the LLM jobs in the `shelly-plug-test` file format → `results/protocol_format/` |
+| `task_sweep.py` | Protocol clock sweep of one LLM task (control run, warm-up, cool-down, 30 s idle, shuffled repeats, plan file) |
+| `task_analysis.py` | Task sweeps → `shelly-plug-test` file format, pc-1 analysis functions, tokens, answer check, pc-1 vs pc-2 → `results/task_sweeps/` |
 
 Run all commands from this folder:
 
@@ -211,6 +248,7 @@ python scripts/compare_predictions.py
 python scripts/job_profile.py
 python scripts/llm_token_profile.py
 python scripts/export_protocol_format.py
+python scripts/task_analysis.py   # needs pandas, matplotlib
 ```
 
 `llama_job.py` expects `llama-bench.exe` and the model in `C:\llama\` by default; other paths are given with `--bench` and `--model`. Model files (`*.gguf`) are not committed.
