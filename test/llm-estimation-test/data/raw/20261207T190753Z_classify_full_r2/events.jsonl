@@ -1,0 +1,1 @@
+{"t_utc": "2026-12-07T19:08:01.932+00:00", "kind": "error", "source": "shelly", "msg": "ReadTimeout(ReadTimeoutError(\"HTTPConnectionPool(host='<plug>', port=80): Read timed out. (read timeout=0.8)\"))"}

@@ -1,0 +1,5 @@
+clock,mhz,n,duration_s,duration_sd_s,wall_energy_wh,wall_energy_sd_wh,above_idle_wh,equal_window_wh,gpu_energy_wh,mean_wall_w,max_temp_c,wall_energy_wh_diff_pct,above_idle_wh_diff_pct,equal_window_wh_diff_pct,gpu_energy_wh_diff_pct,duration_ratio,idle_w,above_idle_nvml_off_wh,above_idle_nvml_off_wh_diff_pct,idle_nvml_off_w
+900,900.0,3,123.667,0.577,3.676,0.015,2.758,3.676,1.966,107.002,74,3.013,-2.665,-2.013,-6.521,1.249,26.712,2.491,-4.92,34.5
+1200,1200.0,3,102.666,0.577,3.44,0.035,2.678,3.596,1.958,120.621,76,-3.595,-5.486,-4.144,-6.878,1.037,26.712,2.456,-6.238,34.5
+full,1327.781,3,99.0,0.0,3.568,0.025,2.834,3.751,2.103,129.752,78,0.0,0.0,0.0,0.0,1.0,26.712,2.619,0.0,34.5
+1500,1500.0,3,98.0,0.0,3.518,0.012,2.791,3.709,2.075,129.238,77,-1.402,-1.503,-1.136,-1.354,0.99,26.712,2.579,-1.544,34.5

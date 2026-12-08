@@ -1,0 +1,13 @@
+order,label,clock,repeat,status,run_id
+1,classify_1500_r2,1500,2,done,20261207T174557Z_classify_1500_r2
+2,classify_1200_r3,1200,3,done,20261207T175327Z_classify_1200_r3
+3,classify_900_r3,900,3,done,20261207T180118Z_classify_900_r3
+4,classify_1500_r3,1500,3,done,20261207T181006Z_classify_1500_r3
+5,classify_full_r1,full,1,done,20261207T181608Z_classify_full_r1
+6,classify_1500_r1,1500,1,done,20261207T182411Z_classify_1500_r1
+7,classify_full_r3,full,3,done,20261207T183029Z_classify_full_r3
+8,classify_1200_r1,1200,1,done,20261207T183747Z_classify_1200_r1
+9,classify_1200_r2,1200,2,done,20261207T184517Z_classify_1200_r2
+10,classify_900_r1,900,1,done,20261207T185327Z_classify_900_r1
+11,classify_900_r2,900,2,done,20261207T190109Z_classify_900_r2
+12,classify_full_r2,full,2,done,20261207T190753Z_classify_full_r2

@@ -1,0 +1,13 @@
+label,clock,reference,n,identical
+summarize_1200_r1,1200,summarize_full_r1,120,120
+summarize_1200_r2,1200,summarize_full_r1,120,120
+summarize_1200_r3,1200,summarize_full_r1,120,120
+summarize_1500_r1,1500,summarize_full_r1,120,120
+summarize_1500_r2,1500,summarize_full_r1,120,120
+summarize_1500_r3,1500,summarize_full_r1,120,120
+summarize_900_r1,900,summarize_full_r1,120,120
+summarize_900_r2,900,summarize_full_r1,120,120
+summarize_900_r3,900,summarize_full_r1,120,120
+summarize_full_r1,full,summarize_full_r1,120,120
+summarize_full_r2,full,summarize_full_r1,120,120
+summarize_full_r3,full,summarize_full_r1,120,120
