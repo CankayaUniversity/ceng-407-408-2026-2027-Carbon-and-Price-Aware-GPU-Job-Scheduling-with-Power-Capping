@@ -149,7 +149,9 @@ def main():
     args = parse_args()
     if not os.path.exists("measure_run.py"):
         sys.exit("measure_run.py is not in this folder.")
+    from measure_run import keep_awake
     check_admin()
+    keep_awake()
 
     if args.control_only:
         try:
