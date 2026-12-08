@@ -70,5 +70,15 @@
     "valid": false,
     "idle_skip_s": 20,
     "reason": "Not a normal idle (GPU disabled). Issue #11: NVIDIA GPU disabled in Device Manager. Idle rose to 40.6 W: without its driver the GPU is not put into its low-power state. Shows that the GPU power state alone can move idle by about 13 W"
+  },
+  "20261207T170905Z_idle_nogpu": {
+    "valid": false,
+    "idle_skip_s": 20,
+    "reason": "Plug not reachable at start (no wall readings, 22 samples). Repeated as 20261207T171621Z_idle_nogpu."
+  },
+  "20261207T171621Z_idle_nogpu": {
+    "valid": true,
+    "idle_skip_s": 20,
+    "reason": "Idle before the task sweeps, NVML off, llama-server not running yet. 34.5 W, higher than the idle1 phases of the sweeps (26-28 W at full speed): taken right after setup, CPU 7 %, wall power moving between 31 and 38 W."
   }
 }
