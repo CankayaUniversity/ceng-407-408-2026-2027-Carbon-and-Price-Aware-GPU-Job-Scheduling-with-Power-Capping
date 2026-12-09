@@ -1,102 +1,123 @@
-"""Monthly raw files (data/raw/<call>/YYYY-MM.parquet), the manifest, and month selection."""
+"""Monthly raw files (data/raw/<call>/YYYY-MM.parquet), the manifest, and which months to fetch."""
 
 import hashlib
-from datetime import date
+import os
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
 
 import pandas as pd
 import pyarrow.parquet as pq
 
-from config import START, CALL_START, CALLS, RAW_DIR, MANIFEST_PATH, REVISION_MONTHS
+from config import START, CALL_START, CALLS, COLUMNS, RAW_DIR, MANIFEST_PATH, REVISION_MONTHS
 
+TZ = "Europe/Istanbul"
 MANIFEST_COLUMNS = ["call", "month", "fetched_at", "rows", "expected_rows", "sha256"]
-NO_RAW_DATA = ("No raw files in data/raw/. To use the data, read the committed "
-               "data/processed/hourly.parquet; to rebuild or update it, run "
-               "src/data_pipeline/update.py (needs EPİAŞ credentials in .env).")
+NO_RAW_DATA = ("There are no raw files in data/raw/. To use the data, read the committed "
+               "data/processed/hourly.parquet. To rebuild it, run src/data_pipeline/update.py "
+               "(needs EPİAŞ credentials in .env).")
 
 
-# --- month selection --------------------------------------------------------
+def atomic_write(path, write):
+    """Run write(tmp) on a temporary file next to `path`, then replace `path` with it.
+
+    The replace is a single step, so a crash never leaves a half-written file.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        write(tmp)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+# --- which months to fetch --------------------------------------------------
+
+def istanbul_today(now=None):
+    """Today's date in Türkiye, whatever the computer's time zone."""
+    return (now or pd.Timestamp.now(tz="UTC")).tz_convert(TZ).date()
+
 
 def last_complete_month(today=None):
-    """The month before the current one; the current month is never complete."""
-    today = today or date.today()
+    """The month before the current one. The current month is never complete."""
+    today = today or istanbul_today()
     return pd.Period(today, freq="M") - 1
 
 
 def call_months(call, today=None):
-    """All months that should exist for a call, from its first month to the last complete month."""
+    """All months a call should have, from its first month to the last complete month."""
     return list(pd.period_range(CALL_START.get(call, START), last_complete_month(today), freq="M"))
 
 
-def months_to_fetch(call, existing, today=None, full=False):
-    """Months to download: missing ones plus the last REVISION_MONTHS (or all of them with full=True).
+def expected_rows(month):
+    """Hours in the month. Türkiye has had no daylight saving time since 2016."""
+    return month.days_in_month * 24
 
-    ren-ul-gen is published 1-2 months late and values can be revised, so recent months are
-    always fetched again. A month that came back empty has no file, so it counts as missing.
+
+def months_to_fetch(call, on_disk, today=None, full=False):
+    """Months to download: missing or incomplete ones, plus the last REVISION_MONTHS.
+
+    `on_disk` maps each month on disk to its number of rows. With full=True, every month.
     """
     wanted = call_months(call, today)
     if full:
         return wanted
     recent = set(wanted[-REVISION_MONTHS:])
-    return [m for m in wanted if m not in existing or m in recent]
+    return [m for m in wanted if m in recent or on_disk.get(m, 0) < expected_rows(m)]
 
 
-def expected_rows(month):
-    """Hours in the month (Türkiye has no DST since 2016)."""
-    return month.days_in_month * 24
-
-
-def data_end(manifest):
-    """Last month of the dataset: the newest month that every call has data for.
-
-    This makes END follow the slowest call (ren-ul-gen), so the table does not end in
-    hours without carbon intensity.
-    """
-    has_data = manifest[manifest["rows"] > 0]
-    newest = has_data.groupby("call")["month"].max()
-    missing = set(CALLS) - set(newest.index)
-    if missing:
-        raise SystemExit(f"MANIFEST.csv has no months for {sorted(missing)}. {NO_RAW_DATA}")
-    return pd.Period(newest[CALLS].min(), freq="M")
-
-
-def check_complete(manifest, end):
-    """Stop if a month up to `end` is missing from the manifest or from disk (no silent gaps)."""
-    if not any(existing_months(call) for call in CALLS):
-        raise SystemExit(NO_RAW_DATA)
-    gaps = []
-    for call in CALLS:
-        listed = set(pd.PeriodIndex(manifest.loc[manifest["call"] == call, "month"], freq="M"))
-        on_disk = existing_months(call)
-        months = pd.period_range(CALL_START.get(call, START), end, freq="M")
-        missing = [str(m) for m in months if m not in listed or m not in on_disk]
-        if missing:
-            gaps.append(f"  {call}: {', '.join(missing)}")
-    if gaps:
-        raise SystemExit(f"Raw months missing inside the table range (up to {end}):\n"
-                         + "\n".join(gaps) + "\nRun src/data_pipeline/update.py to fetch them.")
-
-
-# --- files and manifest -----------------------------------------------------
+# --- monthly files ----------------------------------------------------------
 
 def month_path(call, month):
     return RAW_DIR / call / f"{month}.parquet"
 
 
-def existing_months(call):
-    return {pd.Period(p.stem, freq="M") for p in (RAW_DIR / call).glob("*.parquet")}
+def disk_rows(call):
+    """Number of rows of each month file on disk, by month."""
+    return {pd.Period(p.stem, freq="M"): pq.ParquetFile(p).metadata.num_rows
+            for p in (RAW_DIR / call).glob("*.parquet")}
 
 
-def existing_rows(call, month):
-    """Rows in the month's file on disk, 0 if there is none."""
-    path = month_path(call, month)
-    return pq.ParquetFile(path).metadata.num_rows if path.exists() else 0
+def problem(call, month, df):
+    """Why `df` must not replace the month file on disk, or None if it is fine."""
+    missing = [c for c in COLUMNS[call] if c not in df.columns]
+    if missing:
+        return f"missing columns {missing}"
+    hours = pd.to_datetime(df["date"]).dt.tz_convert(TZ)
+    if hours.duplicated().any():
+        return "duplicate hours"
+    if ((hours.dt.year != month.year) | (hours.dt.month != month.month)).any():
+        return "hours outside the month"
+    old = disk_rows(call).get(month, 0)
+    if len(df) < old:
+        return f"{len(df)} rows, fewer than the {old} on disk"
+    return None
 
+
+def save_month(call, month, df):
+    """Save a downloaded month, unless it has a problem. Returns the problem, or None."""
+    reason = problem(call, month, df)
+    if reason is None:
+        atomic_write(month_path(call, month), lambda tmp: df.to_parquet(tmp, index=False))
+    return reason
+
+
+def load_call(call, end):
+    """All month files of a call up to and including `end`, as one table."""
+    paths = sorted(p for p in (RAW_DIR / call).glob("*.parquet")
+                   if pd.Period(p.stem, freq="M") <= end)
+    return pd.concat([pd.read_parquet(p) for p in paths], ignore_index=True)
+
+
+# --- manifest ---------------------------------------------------------------
 
 def data_sha256(df):
-    """Hash of the values only (not of the Parquet file), so unchanged data keeps its hash.
+    """Hash of the values only, not of the file, so the same data keeps the same hash.
 
-    Numbers are hashed as floats: the API returns int64 for a month whose column is all whole
-    numbers and float64 otherwise, with the same values.
+    Numbers are hashed as floats. The API returns a column as int64 when all its values in a
+    month are whole numbers, and as float64 otherwise.
     """
     numeric = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])
                and not pd.api.types.is_bool_dtype(df[c])]
@@ -104,22 +125,20 @@ def data_sha256(df):
     return hashlib.sha256(values.to_csv(index=False, lineterminator="\n").encode()).hexdigest()
 
 
-def write_month(call, month, df, fetched_at):
-    """Write one month atomically and return its manifest row. fetched_at goes only in the manifest."""
-    path = month_path(call, month)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    df.to_parquet(tmp, index=False)
-    tmp.replace(path)
-    return {"call": call, "month": str(month), "fetched_at": fetched_at, "rows": len(df),
-            "expected_rows": expected_rows(month), "sha256": data_sha256(df)}
-
-
-def save_month(call, month, df, fetched_at):
-    """Like write_month, but keep the existing file (and return None) if `df` has fewer rows."""
-    if len(df) < existing_rows(call, month):
-        return None
-    return write_month(call, month, df, fetched_at)
+def scan_disk():
+    """One manifest row per month file on disk. fetched_at is the time the file was written."""
+    rows = []
+    for call in CALLS:
+        for path in (RAW_DIR / call).glob("*.parquet"):
+            month = pd.Period(path.stem, freq="M")
+            df = pd.read_parquet(path)
+            written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+            rows.append({"call": call, "month": str(month),
+                         "fetched_at": written.isoformat(timespec="seconds"),
+                         "rows": len(df), "expected_rows": expected_rows(month),
+                         "sha256": data_sha256(df)})
+    out = pd.DataFrame(rows, columns=MANIFEST_COLUMNS)
+    return out.sort_values(["call", "month"]).reset_index(drop=True)
 
 
 def read_manifest():
@@ -128,22 +147,60 @@ def read_manifest():
     return pd.read_csv(MANIFEST_PATH, dtype={"month": str})
 
 
-def update_manifest(manifest, rows):
-    """Replace or add manifest rows (keyed by call and month) and save the manifest sorted."""
-    new = pd.DataFrame(rows, columns=MANIFEST_COLUMNS)
-    keep = ~manifest.set_index(["call", "month"]).index.isin(new.set_index(["call", "month"]).index)
-    out = pd.concat([manifest[keep], new], ignore_index=True)
-    out = out.sort_values(["call", "month"]).reset_index(drop=True)
-    MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = MANIFEST_PATH.with_suffix(".tmp")
-    out.to_csv(tmp, index=False, lineterminator="\n")
-    tmp.replace(MANIFEST_PATH)
+def write_manifest():
+    """Rebuild MANIFEST.csv from the files on disk.
+
+    A month whose values did not change keeps its old fetched_at.
+    """
+    disk = scan_disk()
+    key = ["call", "month", "sha256"]
+    old = read_manifest()[key + ["fetched_at"]]
+    out = disk.merge(old, on=key, how="left", suffixes=("", "_old"))
+    out["fetched_at"] = out["fetched_at_old"].fillna(out["fetched_at"])
+    out = out[MANIFEST_COLUMNS]
+    atomic_write(MANIFEST_PATH, lambda tmp: out.to_csv(tmp, index=False, lineterminator="\n"))
     return out
 
 
-def load_call(call, end):
-    """Concatenate a call's monthly files up to and including `end`."""
-    paths = sorted(p for p in (RAW_DIR / call).glob("*.parquet")
-                   if pd.Period(p.stem, freq="M") <= end)
-    assert paths, f"no monthly files for {call} in {RAW_DIR / call}"
-    return pd.concat([pd.read_parquet(p) for p in paths], ignore_index=True)
+# --- checks before the build ------------------------------------------------
+
+def check_manifest(disk):
+    """Stop if MANIFEST.csv does not describe the files on disk (`disk` is from scan_disk)."""
+    if disk.empty:
+        raise SystemExit(NO_RAW_DATA)
+    cols = ["call", "month", "rows", "sha256"]
+    diff = disk[cols].merge(read_manifest()[cols], how="outer", indicator=True)
+    diff = diff[diff["_merge"] != "both"].drop_duplicates(["call", "month"])
+    if len(diff):
+        months = ", ".join(diff["call"] + " " + diff["month"])
+        raise SystemExit(f"MANIFEST.csv does not match the files in data/raw/ for: {months}.\n"
+                         "Run src/data_pipeline/update.py to fix it.")
+
+
+def data_end(manifest):
+    """Last month of the table: the newest month that is complete for every call.
+
+    A month is complete when it has a row for every hour. This keeps late or partial
+    ren-ul-gen months out of the table.
+    """
+    complete = manifest[manifest["rows"] == manifest["expected_rows"]]
+    newest = complete.groupby("call")["month"].max()
+    missing = set(CALLS) - set(newest.index)
+    if missing:
+        raise SystemExit(f"No complete month for {sorted(missing)}. "
+                         "Run src/data_pipeline/update.py.")
+    return pd.Period(newest[CALLS].min(), freq="M")
+
+
+def check_gaps(manifest, end):
+    """Stop if a month up to `end` is missing, so the table never has a silent gap."""
+    gaps = []
+    for call in CALLS:
+        listed = set(manifest.loc[manifest["call"] == call, "month"])
+        months = pd.period_range(CALL_START.get(call, START), end, freq="M")
+        missing = [str(m) for m in months if str(m) not in listed]
+        if missing:
+            gaps.append(f"  {call}: {', '.join(missing)}")
+    if gaps:
+        raise SystemExit(f"Months missing up to {end}:\n" + "\n".join(gaps)
+                         + "\nRun src/data_pipeline/update.py to fetch them.")

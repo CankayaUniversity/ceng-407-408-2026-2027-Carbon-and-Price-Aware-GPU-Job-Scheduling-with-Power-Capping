@@ -1,19 +1,19 @@
 """
 Build the hourly price + carbon table from the raw EPİAŞ files.
-Method (see notebooks/EPIAS_eda.ipynb and notebooks/planned_ci_eda.ipynb)
+Method: see notebooks/EPIAS_eda.ipynb and notebooks/planned_ci_eda.ipynb.
 """
 
 import pandas as pd
 
 import raw_store
-from config import PROCESSED_DIR, HOURLY_PATH, EMISSION_FACTORS, KGUP_TO_RTGEN
+from config import HOURLY_PATH, EMISSION_FACTORS, KGUP_TO_RTGEN
 
 RT_GEN_META = {"date", "hour", "total", "importExport"}
 REPORT_COLUMNS = ["ptf_try", "gen_licensed_mwh", "gen_unlicensed_mwh", "ci", "ci_planned"]
 
 
 def load(name, end):
-    """Read a call's monthly raw files up to `end` and index them by a tz-aware timestamp (start of the hour)."""
+    """Read a call's month files up to `end`, indexed by the start of each hour (Istanbul time)."""
     df = raw_store.load_call(name, end)
     df["timestamp"] = pd.to_datetime(df["date"]).dt.tz_convert("Europe/Istanbul")
     dupes = df["timestamp"].duplicated().sum()
@@ -22,13 +22,13 @@ def load(name, end):
 
 
 def check_emission_factors(gen):
-    """Every generation column must have an emission factor (and vice versa)."""
+    """Every generation column must have an emission factor, and every factor a column."""
     sources = set(gen.columns) - RT_GEN_META
     assert sources == set(EMISSION_FACTORS), sources ^ set(EMISSION_FACTORS)
 
 
 def align_hourly(gen, *others):
-    """Reindex all frames to a full hourly index over the rt-gen period; missing hours become NaN."""
+    """Put all tables on one hourly index over the rt-gen period. Missing hours become NaN."""
     index = pd.date_range(gen.index.min(), gen.index.max(), freq="h", name="timestamp")
     return index, [df.reindex(index) for df in (gen, *others)]
 
@@ -65,12 +65,10 @@ def build_hourly(ptf, gen, ul, ci_planned, index):
 
 
 def save(hourly):
-    PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
-    hourly.to_parquet(HOURLY_PATH)
+    raw_store.atomic_write(HOURLY_PATH, hourly.to_parquet)
 
 
 def report(hourly, gen):
-
     print(f"period: {hourly.index.min()} -> {hourly.index.max()}  ({len(hourly)} hours)")
     for col in REPORT_COLUMNS:
         missing = hourly[col].isna().sum()
@@ -78,26 +76,27 @@ def report(hourly, gen):
     print(f"ci available for {hourly['ci'].notna().mean():.2%} of hours (target > 95%)")
     print(f"ci_planned available for {hourly['ci_planned'].notna().mean():.2%} of hours")
 
-    # info: Ulutaş and Kurt report up to 23 MWh/h mismatch in `total`
+    # Ulutaş and Kurt report up to 23 MWh/h difference in `total`.
     mismatch = (gen["total"] - hourly["gen_licensed_mwh"] - gen["importExport"]).abs().max()
     print(f"max |total - sources - importExport| = {mismatch:.2f} MWh")
 
 
 def main():
-    manifest = raw_store.read_manifest()
-    end = raw_store.data_end(manifest)
-    raw_store.check_complete(manifest, end)
-    print(f"dataset end: {end} (newest month with data for every call)")
+    disk = raw_store.scan_disk()
+    raw_store.check_manifest(disk)
+    end = raw_store.data_end(disk)
+    raw_store.check_gaps(disk, end)
+    print(f"dataset end: {end} (newest month complete for every call)")
     ptf, gen, ul = load("ptf", end), load("rt-gen", end), load("ren-ul-gen", end)
     kgup = load("kgup-v1", end).rename(columns=KGUP_TO_RTGEN)
     check_emission_factors(gen)
-    # computed before aligning: kgup-v1 starts in 2023, and summing rows after the NaN
-    # padding changes the last bit of the result
+    # Computed before align_hourly adds empty rows: summing after that changes the
+    # last digit of some values.
     ci_planned = compute_planned_ci(kgup)
 
     index, (gen, ptf, ul, ci_planned) = align_hourly(gen, ptf, ul, ci_planned)
     hourly = build_hourly(ptf, gen, ul, ci_planned, index)
-    
+
     save(hourly)
     report(hourly, gen)
 

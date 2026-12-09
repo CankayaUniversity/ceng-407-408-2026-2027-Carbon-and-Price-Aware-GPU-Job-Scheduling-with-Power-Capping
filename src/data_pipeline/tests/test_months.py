@@ -1,14 +1,10 @@
-import sys
 from datetime import date
-from pathlib import Path
 
 import pandas as pd
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from raw_store import (call_months, data_end, expected_rows, last_complete_month,
-                       months_to_fetch)
+from raw_store import (call_months, data_end, expected_rows, istanbul_today,
+                       last_complete_month, months_to_fetch)
 from update import retry_wait
 
 TODAY = date(2026, 12, 9)
@@ -18,8 +14,15 @@ def periods(*months):
     return [pd.Period(m, freq="M") for m in months]
 
 
+def full(months):
+    """Rows on disk for months that are all complete."""
+    return {m: expected_rows(m) for m in months}
+
+
 def manifest(rows):
-    return pd.DataFrame(rows, columns=["call", "month", "rows"])
+    df = pd.DataFrame(rows, columns=["call", "month", "rows"])
+    df["expected_rows"] = [expected_rows(pd.Period(m, freq="M")) for m in df["month"]]
+    return df
 
 
 def test_last_complete_month_is_the_previous_month():
@@ -34,21 +37,33 @@ def test_call_months_start_per_call():
 
 
 def test_up_to_date_call_fetches_only_the_revision_window():
-    existing = set(call_months("ptf", TODAY))
-    assert months_to_fetch("ptf", existing, TODAY) == periods("2026-09", "2026-10", "2026-11")
+    on_disk = full(call_months("ptf", TODAY))
+    assert months_to_fetch("ptf", on_disk, TODAY) == periods("2026-09", "2026-10", "2026-11")
 
 
 def test_missing_months_are_fetched_with_the_revision_window():
-    existing = set(call_months("ren-ul-gen", TODAY)) - set(periods("2022-05", "2026-11"))
-    assert months_to_fetch("ren-ul-gen", existing, TODAY) == periods(
+    on_disk = full(set(call_months("ren-ul-gen", TODAY)) - set(periods("2022-05", "2026-11")))
+    assert months_to_fetch("ren-ul-gen", on_disk, TODAY) == periods(
         "2022-05", "2026-09", "2026-10", "2026-11")
 
 
 def test_empty_store_and_full_fetch_everything():
     everything = call_months("kgup-v1", TODAY)
-    assert months_to_fetch("kgup-v1", set(), TODAY) == everything
-    assert months_to_fetch("kgup-v1", set(everything), TODAY, full=True) == everything
+    assert months_to_fetch("kgup-v1", {}, TODAY) == everything
+    assert months_to_fetch("kgup-v1", full(everything), TODAY, full=True) == everything
     assert len(everything) == 47   # 2023-01 .. 2026-11
+
+
+def test_incomplete_months_are_fetched_again():
+    on_disk = full(call_months("ptf", TODAY))
+    on_disk[pd.Period("2023-03", freq="M")] = 100
+    assert months_to_fetch("ptf", on_disk, TODAY) == periods(
+        "2023-03", "2026-09", "2026-10", "2026-11")
+
+
+def test_last_complete_month_uses_istanbul_time():
+    # 22:30 UTC on 30 November is already 1 December in Istanbul (UTC+3)
+    assert istanbul_today(pd.Timestamp("2026-11-30 22:30", tz="UTC")) == date(2026, 12, 1)
 
 
 def test_expected_rows():
@@ -65,8 +80,16 @@ def test_data_end_follows_the_slowest_call():
     assert data_end(m) == pd.Period("2026-10", freq="M")
 
 
+def test_data_end_skips_incomplete_months():
+    m = manifest([
+        ("ptf", "2026-11", 720), ("rt-gen", "2026-11", 720), ("kgup-v1", "2026-11", 720),
+        ("ren-ul-gen", "2026-10", 744), ("ren-ul-gen", "2026-11", 300),
+    ])
+    assert data_end(m) == pd.Period("2026-10", freq="M")
+
+
 def test_data_end_requires_every_call():
-    with pytest.raises(SystemExit, match="no months for"):
+    with pytest.raises(SystemExit, match="No complete month"):
         data_end(manifest([("ptf", "2026-11", 720)]))
 
 

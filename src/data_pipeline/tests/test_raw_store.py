@@ -1,98 +1,128 @@
-import sys
-from pathlib import Path
+import os
 
 import pandas as pd
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
 import raw_store
 from config import CALLS
+from fakes import month_frame
 
 SEP = pd.Period("2026-09", freq="M")
 
 
-@pytest.fixture(autouse=True)
-def raw_dir(tmp_path, monkeypatch):
-    """Point the raw store at an empty temporary folder."""
-    monkeypatch.setattr(raw_store, "RAW_DIR", tmp_path)
-    monkeypatch.setattr(raw_store, "MANIFEST_PATH", tmp_path / "MANIFEST.csv")
-    return tmp_path
+def store(months, calls=CALLS):
+    """Save full months for each call."""
+    for call in calls:
+        for m in months:
+            assert raw_store.save_month(call, pd.Period(m, freq="M"), month_frame(call, m)) is None
 
 
-def month_frame(rows, value=1.0):
-    return pd.DataFrame({"date": [f"h{i}" for i in range(rows)], "toplam": [value] * rows})
+def ptf_values():
+    return pd.read_parquet(raw_store.month_path("ptf", SEP))["price"]
 
 
-def store(months_by_call):
-    """Write a small file for each (call, month) and return the manifest."""
-    rows = [raw_store.write_month(call, pd.Period(m, freq="M"), month_frame(3), "t0")
-            for call, months in months_by_call.items() for m in months]
-    return raw_store.update_manifest(raw_store.read_manifest(), rows)
+# a download only replaces a file if it passes the checks
+
+def test_shorter_download_keeps_the_file(raw_dir):
+    store(["2026-09"], ["ptf"])
+    reason = raw_store.save_month("ptf", SEP, month_frame("ptf", SEP, rows=500, value=2.0))
+    assert "fewer than the 720 on disk" in reason
+    assert len(ptf_values()) == 720 and (ptf_values() == 1.0).all()
 
 
-# shorter downloads do not overwrite
-
-def test_shorter_month_keeps_the_existing_file():
-    raw_store.write_month("ptf", SEP, month_frame(720), "t0")
-    assert raw_store.save_month("ptf", SEP, month_frame(500, value=2.0), "t1") is None
-    kept = pd.read_parquet(raw_store.month_path("ptf", SEP))
-    assert len(kept) == 720 and (kept["toplam"] == 1.0).all()
+def test_same_length_download_replaces_the_file(raw_dir):
+    store(["2026-09"], ["ptf"])
+    assert raw_store.save_month("ptf", SEP, month_frame("ptf", SEP, value=2.0)) is None
+    assert (ptf_values() == 2.0).all()
 
 
-def test_same_or_longer_month_replaces_the_file():
-    raw_store.write_month("ptf", SEP, month_frame(700), "t0")
-    row = raw_store.save_month("ptf", SEP, month_frame(720, value=2.0), "t1")
-    assert row["rows"] == 720 and raw_store.existing_rows("ptf", SEP) == 720
+def test_partial_month_is_saved_when_there_is_no_file(raw_dir):
+    assert raw_store.save_month("ptf", SEP, month_frame("ptf", SEP, rows=100)) is None
+    assert raw_store.disk_rows("ptf") == {SEP: 100}
 
 
-# no silent gaps
+@pytest.mark.parametrize("change, reason", [
+    (lambda df: pd.concat([df, df.tail(1)]), "duplicate hours"),
+    (lambda df: pd.concat([df, month_frame("ptf", "2026-10", rows=1)]), "outside the month"),
+    (lambda df: df.drop(columns="priceEur"), "missing columns ['priceEur']"),
+])
+def test_invalid_download_keeps_the_file(raw_dir, change, reason):
+    store(["2026-09"], ["ptf"])
+    bad = change(month_frame("ptf", SEP, value=2.0))
+    assert reason in raw_store.save_month("ptf", SEP, bad)
+    assert (ptf_values() == 1.0).all()
 
-def test_fresh_clone_without_raw_files_points_to_hourly_parquet():
+
+def test_hour_in_the_next_month_in_istanbul_time_is_outside(raw_dir):
+    # 2026-09-30 21:00 UTC is 2026-10-01 00:00 in Istanbul
+    df = month_frame("ptf", SEP, rows=1).assign(date="2026-09-30T21:00:00+00:00")
+    assert raw_store.problem("ptf", SEP, df) == "hours outside the month"
+
+
+def test_atomic_write_leaves_no_temp_file_and_keeps_the_old_file_on_error(raw_dir):
+    path = raw_dir / "a.txt"
+    raw_store.atomic_write(path, lambda tmp: open(tmp, "w").write("old"))
+
+    def fail(tmp):
+        open(tmp, "w").write("half")
+        raise RuntimeError
+
+    with pytest.raises(RuntimeError):
+        raw_store.atomic_write(path, fail)
+    assert path.read_text() == "old"
+    assert [p.name for p in raw_dir.iterdir()] == ["a.txt"]
+
+
+# the manifest is rebuilt from disk, and the build checks it
+
+def test_fresh_clone_without_raw_files_points_to_hourly_parquet(raw_dir):
     with pytest.raises(SystemExit, match="committed data/processed/hourly.parquet"):
-        raw_store.check_complete(raw_store.read_manifest(), SEP)
+        raw_store.check_manifest(raw_store.scan_disk())
 
 
-def test_missing_month_inside_the_range_stops_the_build(monkeypatch):
-    monkeypatch.setattr(raw_store, "START", "2026-07")
-    monkeypatch.setattr(raw_store, "CALL_START", {})
-    manifest = store({call: ["2026-07", "2026-08", "2026-09"] for call in CALLS})
-    raw_store.check_complete(manifest, SEP)
+def test_file_without_manifest_row_stops_the_build_until_the_manifest_is_rebuilt(raw_dir):
+    store(["2026-08"])
+    raw_store.write_manifest()
+    store(["2026-09"], ["ptf"])
+    with pytest.raises(SystemExit, match="ptf 2026-09"):
+        raw_store.check_manifest(raw_store.scan_disk())
+    raw_store.write_manifest()
+    raw_store.check_manifest(raw_store.scan_disk())
+
+
+def test_changed_file_stops_the_build(raw_dir):
+    store(["2026-09"])
+    raw_store.write_manifest()
+    raw_store.save_month("ptf", SEP, month_frame("ptf", SEP, value=2.0))
+    with pytest.raises(SystemExit, match="ptf 2026-09"):
+        raw_store.check_manifest(raw_store.scan_disk())
+
+
+def test_missing_month_stops_the_build(raw_dir):
+    store(["2026-08", "2026-09"])
     raw_store.month_path("rt-gen", pd.Period("2026-08", freq="M")).unlink()
     with pytest.raises(SystemExit, match=r"rt-gen: 2026-08\n"):
-        raw_store.check_complete(manifest, SEP)
+        raw_store.check_gaps(raw_store.scan_disk(), SEP)
 
 
-def test_month_on_disk_but_not_in_manifest_stops_the_build(monkeypatch):
-    monkeypatch.setattr(raw_store, "START", "2026-08")
-    monkeypatch.setattr(raw_store, "CALL_START", {})
-    manifest = store({call: ["2026-08", "2026-09"] for call in CALLS})
-    manifest = manifest[~((manifest["call"] == "ptf") & (manifest["month"] == "2026-09"))]
-    with pytest.raises(SystemExit, match=r"ptf: 2026-09"):
-        raw_store.check_complete(manifest, SEP)
-    raw_store.check_complete(store({call: ["2026-08", "2026-09"] for call in CALLS}), SEP)
+def test_fetched_at_changes_only_when_the_values_change(raw_dir):
+    store(["2026-09"], ["ptf"])
+    path = raw_store.month_path("ptf", SEP)
+    first = raw_store.write_manifest()["fetched_at"][0]
 
+    raw_store.save_month("ptf", SEP, month_frame("ptf", SEP))   # same values again
+    os.utime(path, (path.stat().st_mtime + 3600,) * 2)
+    assert raw_store.write_manifest()["fetched_at"][0] == first
 
-# sha256 depends on the data only
-
-def test_refetching_unchanged_data_keeps_sha256():
-    first = raw_store.write_month("ptf", SEP, month_frame(720), "2026-12-01T00:00:00+00:00")
-    again = raw_store.write_month("ptf", SEP, month_frame(720), "2026-12-09T00:00:00+00:00")
-    assert first["sha256"] == again["sha256"]
-    assert first["fetched_at"] != again["fetched_at"]
-    assert "fetched_at" not in pd.read_parquet(raw_store.month_path("ptf", SEP)).columns
+    raw_store.save_month("ptf", SEP, month_frame("ptf", SEP, value=2.0))
+    os.utime(path, (path.stat().st_mtime + 7200,) * 2)
+    assert raw_store.write_manifest()["fetched_at"][0] != first
 
 
 def test_sha256_ignores_int_vs_float_but_not_values():
-    as_float = month_frame(24, value=0.0)
-    as_int = as_float.astype({"toplam": "int64"})
+    as_float = month_frame("ptf", SEP, rows=24, value=0.0)
+    as_int = as_float.astype({"price": "int64"})
     assert raw_store.data_sha256(as_float) == raw_store.data_sha256(as_int)
     changed = as_float.copy()
-    changed.loc[5, "toplam"] = 0.1
+    changed.loc[5, "price"] = 0.1
     assert raw_store.data_sha256(changed) != raw_store.data_sha256(as_float)
-
-
-def test_manifest_is_written_without_leftover_temp_file(raw_dir):
-    store({"ptf": ["2026-09"]})
-    assert (raw_dir / "MANIFEST.csv").exists()
-    assert not list(raw_dir.glob("*.tmp"))
