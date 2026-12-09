@@ -4,33 +4,49 @@ Builds an hourly table of electricity price and grid carbon intensity for Türki
 
 ## Run
 
-Requires `pip install -r requirements.txt` and EPİAŞ credentials in `.env` (copy `.env.example` in the repository root).
+You need `pip install -r requirements.txt` and EPİAŞ credentials in `.env`. Copy `.env.example` in the repository root to start.
 
 ```bash
-python src/data_pipeline/update.py          # fetch new + recent months, rebuild data/processed/hourly.parquet
-python src/data_pipeline/update.py --full   # fetch every month again
-python src/data_pipeline/build_dataset.py   # rebuild only, from the raw files on disk
+python src/data_pipeline/update.py              # download new months, rebuild data/processed/hourly.parquet
+python src/data_pipeline/update.py --full       # download every month again
+python src/data_pipeline/update.py --no-build   # download only, do not rebuild
+python src/data_pipeline/build_dataset.py       # rebuild only, from the raw files on disk
 ```
 
-`update.py` fetches every month up to the last complete one that is missing on disk, plus the last 3 months again (`REVISION_MONTHS` in `config.py`), because `ren-ul-gen` arrives 1–2 months late and can be revised. A month that fails or comes back empty is reported and skipped; the others are kept, and the next run tries it again. A month that comes back with fewer rows than the file on disk does not replace it; it is listed at the end of the run. `kgup-v1` starts at 2023-01 (all zeros before).
+`update.py` downloads, for each EPİAŞ call:
 
-There is no hard-coded end date. The table ends at the newest month that every call has data for, which is usually limited by `ren-ul-gen`. To see the current range, check the first line of the `build_dataset.py` report (`dataset end: ...`) or the newest `ren-ul-gen` month in `data/raw/MANIFEST.csv`.
+- every month that is missing on disk or has missing hours,
+- the last 3 complete months again (`REVISION_MONTHS` in `config.py`). `ren-ul-gen` arrives 1–2 months late, and its values can change.
+
+A download replaces the file on disk only if it passes these checks: it has the needed columns, no hour twice, no hour outside the month (in Istanbul time), and no fewer rows than the file on disk. A month that fails, comes back empty or fails a check is listed at the end of the run. The next run tries it again. `kgup-v1` starts at 2023-01 because it is all zeros before.
+
+The table has no fixed end date. It ends at the newest month that has every hour for every call. This is usually limited by `ren-ul-gen`. The first line of the build report shows it (`dataset end: ...`).
 
 ## Raw data
 
-Raw data is stored per call and month in `data/raw/<call>/YYYY-MM.parquet` and is not committed. `data/raw/MANIFEST.csv` is committed and has one row per file: `call, month, fetched_at, rows, expected_rows, sha256`. `rows < expected_rows` means the month has missing hours. `sha256` is computed from the values only (not the file or the fetch time), so downloading unchanged data keeps it unchanged.
+Raw data is stored in `data/raw/<call>/YYYY-MM.parquet`, one file per call and month. These files are not in git.
 
-`build_dataset.py` stops if a month inside the table range is missing from the manifest or from disk. On a fresh clone there are no raw files: use the committed `hourly.parquet`, or run `update.py`.
+`data/raw/MANIFEST.csv` is in git. It has one row per raw file: `call, month, fetched_at, rows, expected_rows, sha256`.
+
+- `rows < expected_rows` means the month has missing hours.
+- `sha256` is a fingerprint of the values. It changes only when the data changes.
+- `fetched_at` is when the current values were first downloaded.
+
+`update.py` rebuilds the manifest from the files on disk at the end of every run. `build_dataset.py` stops if the manifest does not match the files, or if a month inside the table range is missing. On a fresh clone there are no raw files. Use the committed `hourly.parquet`, or run `update.py`.
+
+If EPİAŞ never publishes a month (it always comes back empty), the build stops at that gap. There is no way to skip it.
 
 ## Updating the data
 
-The file is always `data/processed/hourly.parquet`; versions are tracked with git, not file names.
+Only one person runs updates. Two people updating at the same time produce conflicting `hourly.parquet` and `MANIFEST.csv` files.
 
-1. Run `update.py` and check its warnings and the build report.
-2. Check `git diff data/raw/MANIFEST.csv`: a changed `sha256` for an existing month means EPİAŞ revised its values (a new `fetched_at` alone does not).
-3. Commit `hourly.parquet` and `MANIFEST.csv`, then `git tag data-YYYY-MM` and `git push origin data-YYYY-MM`.
+The file is always `data/processed/hourly.parquet`. Git tracks its versions; the file name never changes.
 
-Experiments must not use the whole table: fix a date range in the experiment's own config, and state which data tag the results were produced with.
+1. Run `update.py`. Read its warnings and the build report.
+2. Run `git diff data/raw/MANIFEST.csv`. A changed `sha256` for an old month means EPİAŞ changed its values.
+3. Commit `hourly.parquet` and `MANIFEST.csv`. Then run `git tag data-YYYY-MM` and `git push origin data-YYYY-MM`.
+
+Experiments must not use the whole table. Fix a date range in the experiment's config, and write down the data tag the results come from.
 
 ## Output: `data/processed/hourly.parquet`
 
@@ -42,7 +58,7 @@ Experiments must not use the whole table: fix a date range in the experiment's o
 | `gen_unlicensed_mwh` | MWh | Unlicensed generation (`ren-ul-gen`), mostly solar |
 | `ci` | kgCO₂/kWh | Carbon intensity, unlicensed generation included. **Use this one.** |
 | `ci_licensed_only` | kgCO₂/kWh | Same without unlicensed generation (comparison only) |
-| `ci_planned` | kgCO₂/kWh | Planned `ci` from the KGÜP plan (`kgup-v1`), known the day before. Includes unlicensed solar; slightly cleaner than actual `ci`. Available from 2023-01-01; `kgup-v1` is all zeros before that |
+| `ci_planned` | kgCO₂/kWh | Planned `ci` from the KGÜP generation plan (`kgup-v1`), known the day before. Includes unlicensed solar. Slightly lower than the actual `ci`. Available from 2023-01-01 |
 | `unlicensed_available` | bool | Whether unlicensed data exists for that hour |
 
 ## Method
