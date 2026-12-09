@@ -15,8 +15,9 @@ No EPİAŞ credentials, GPU or smart plug are needed for historical visualizatio
 ## Features
 
 - **Market data:** hourly PTF, actual and KGÜP planned carbon intensity, daily comparison and CSV. Planned data begins in 2023; missing values are not filled.
-- **GPU profiles:** all measured workloads, wall/above-idle energy, runtime and energy differences against the same workload's full-speed reference, trade-off chart and CSV with workload and energy-basis identifiers. Above-idle is the default. Positive runtime change means slower; positive energy saving means lower consumption.
-- **Scheduling comparison:** calls the shared engine's `simulate` and `summarize` functions directly, with date range, arrival hour, deadline window (including overnight), workload copies, energy basis, objective, candidate interval, naive/planned carbon information and duration margin. Results include all six strategies, cost, carbon, energy, deadline misses and daily scheduling decisions. Export daily and summary CSVs (original engine units: kWh, kg CO₂, TRY), plus a JSON file with all submitted parameters and SHA-256 fingerprints of both input files. Keep all three together for reproducibility. Oracle is a hindsight reference. Missed deadlines are shown, not hidden.
+- **Measured configuration:** select PC-1 or PC-2 in the sidebar. Both the GPU profile view and the scheduling comparison use only the selected configuration's measured CSV and workloads. Scheduling results are shown only for the matching configuration and source version. The LLM models differ, so these are not isolated GPU benchmarks.
+- **GPU profiles:** wall/above-idle energy, runtime and energy differences against the same configuration and workload's full-speed reference, and non-dominated runtime–energy settings based on measured averages. Runtime and energy charts include mean ± one sample SD. Wall and duration SD come from the profile CSV; above-idle SD is calculated from the corresponding individual runs (`*_runs.csv`). The mean-based Pareto labels are descriptive, not evidence of statistically significant differences. The profile CSV includes the SDs, configuration, workload, energy basis and fingerprints of both source files. Above-idle is the default. Positive runtime change means slower; positive energy saving means lower consumption.
+- **Scheduling comparison:** calls the shared engine's `simulate` and `summarize` functions directly, with date range, arrival hour, deadline window (including overnight), workload copies, energy basis, objective, candidate interval, naive/planned carbon information and duration margin. Results include all six strategies, cost, carbon, energy, deadline misses and daily scheduling decisions. Export daily and summary CSVs (original engine units: kWh, kg CO₂, TRY), plus a JSON file with all submitted parameters, the selected configuration, GPU/model identity, source path and SHA-256 fingerprints of both input files. All three files share a run ID derived from the submitted parameters and input fingerprints. Keep them together for reproducibility. Oracle is a hindsight reference. Missed deadlines are shown, not hidden. Expand the daily decision context to inspect the engine's arrival-time price/carbon signals alongside historical hindsight values.
 
 ## Tests
 
@@ -24,12 +25,15 @@ No EPİAŞ credentials, GPU or smart plug are needed for historical visualizatio
 python -m pytest src/panel/tests src/simulation/tests -v
 ```
 
-Profile calculations and adapter parity tests use small deterministic fixtures. The original `simulator.py` remains in the repository for the legacy prototype and existing cross-checks; the V2 interface uses the shared engine instead.
+Profile calculations and adapter parity tests use small deterministic fixtures.
 
 ## Data and limitations
 
 - `data/processed/hourly.parquet`: historical PTF (TRY/MWh) and estimated average carbon intensity (kg CO₂/kWh).
-- `test/shelly-plug-test/results/job_profile.csv`: measured durations and wall/above-idle energy for RTX 4060 Laptop GPU workloads. GPU clock locking is not direct watt-based power control.
+- `test/shelly-plug-test/results/job_profile.csv`: PC-1, RTX 4060 Laptop GPU; Qwen3.5-9B Q4_K_M for LLM workloads.
+- `test/llm-estimation-test/results/task_sweeps/job_profile_pc-2.csv`: PC-2, RTX 3060 Laptop GPU; Qwen3.5-4B Q4_K_M for LLM workloads.
+- Both profile files report measured duration and wall/above-idle energy. GPU clock locking is not direct watt-based power control. No extrapolation to unmeasured hardware or models.
+- KGÜP publication hour 23 is a conservative simulation assumption, not a verified first-publication time. Beyond the available plan, the engine repeats the same hour of the latest published plan.
 - One job per day; linear size scaling and uniform energy distribution; decisions are made once at arrival. No live predictions or scheduling execution. Actual carbon data is used to score decisions, not to inform non-oracle strategies. Cost is a wholesale-price scenario, and carbon estimates are not verified avoided emissions.
 
 Follow [CONTRIBUTING.md](../../CONTRIBUTING.md) for changes and review.

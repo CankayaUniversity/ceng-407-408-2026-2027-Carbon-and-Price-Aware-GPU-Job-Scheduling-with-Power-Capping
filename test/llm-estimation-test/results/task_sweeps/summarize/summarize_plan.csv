@@ -1,0 +1,13 @@
+order,label,clock,repeat,status,run_id
+1,summarize_1500_r2,1500,2,done,20261208T074226Z_summarize_1500_r2
+2,summarize_1200_r3,1200,3,done,20261208T075256Z_summarize_1200_r3
+3,summarize_900_r3,900,3,done,20261208T080248Z_summarize_900_r3
+4,summarize_1500_r3,1500,3,done,20261208T081519Z_summarize_1500_r3
+5,summarize_full_r1,full,1,done,20261208T082351Z_summarize_full_r1
+6,summarize_1500_r1,1500,1,done,20261208T083437Z_summarize_1500_r1
+7,summarize_full_r3,full,3,done,20261208T084318Z_summarize_full_r3
+8,summarize_1200_r1,1200,1,done,20261208T085331Z_summarize_1200_r1
+9,summarize_1200_r2,1200,2,done,20261208T090433Z_summarize_1200_r2
+10,summarize_900_r1,900,1,done,20261208T091515Z_summarize_900_r1
+11,summarize_900_r2,900,2,done,20261208T092606Z_summarize_900_r2
+12,summarize_full_r2,full,2,done,20261208T093530Z_summarize_full_r2

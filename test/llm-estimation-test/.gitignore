@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 .venv/
+# Task outputs of run_tasks.py (model answers); token counts and timings are
+# copied into data/raw/job_log.jsonl by task_sweep.py.
+outputs/

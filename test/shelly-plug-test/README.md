@@ -19,7 +19,7 @@ All measurements so far were made on **one laptop**, not on a desktop PC as writ
 | GPU setting | Clock lock with `nvidia-smi -lgc` (the power-limit option `-pl` is not available on this GPU) |
 | Language model | Qwen3.5-9B, Q4_K_M GGUF, served with llama.cpp b11960 |
 
-**Battery.** Because a laptop battery can store or release energy, the plug could miss or add energy. In all plug validation tests (`data/raw/plug_validation/`), the battery state was logged every second and stayed `Idle` for the whole test. The sweep scripts do not log the battery state.
+**Battery.** Because a laptop battery can store or release energy, the plug could miss or add energy. In all plug validation tests (`data/raw/plug_validation/`), the battery state was logged every second and stayed `Idle` for the whole test. Sweeps before December 2026 did not log the battery state; since then `measure_run.py` logs it every second in the run file (columns `batt_status`, `batt_charge_mw`, `batt_discharge_mw`, Windows only) and warns at the end of a run if the battery was charging or discharging.
 
 **Idle power.** A first idle baseline of the whole computer was about 26.9 W (median of three 10-minute blocks, 29 Oct 2026; `data/raw/idle/`). Idle power changes from day to day, so each sweep now uses its own idle power (see *Data notes*). The browser was closed during measurements, because a browser using the GPU kept idle power near 41 W.
 
@@ -40,8 +40,8 @@ results/                 summary tables and plots computed from data/raw
 |---|---|
 | `plug_check.py` | Logs plug power (and battery state on Windows) for 5 minutes to validate the plug |
 | `idle_baseline.py` | Measures the idle power of the computer in several blocks |
-| `measure_run.py` | Runs one job (a fixed number of matrix multiplications, or an external command) with idle phases before and after, and logs plug and GPU readings every second |
-| `sweep.py` | Runs a shuffled, repeated sweep over GPU clock settings, with a control run before the sweep |
+| `measure_run.py` | Runs one job (a fixed number of matrix multiplications, or an external command) with idle phases before and after, and logs plug, GPU and battery readings every second. Keeps Windows awake with the screen on (no sleep, no dimming) while it runs |
+| `sweep.py` | Runs a shuffled, repeated sweep over GPU clock settings, with a control run before the sweep. Keeps Windows awake with the screen on for the whole sweep |
 | `analyze_sweep.py` | Recomputes energy and duration for every valid run in a plan and writes summary tables and a plot |
 | `plot_comparison.py` | Compares the matrix job and the language-model job in one figure |
 | `build_job_profile.py` | Builds `results/job_profile.csv` (scheduler input) from the sweep summaries |
@@ -56,7 +56,7 @@ python measure_run.py --plug-ip <PLUG_IP> --label test --work 1990
 python sweep.py --plug-ip <PLUG_IP> --plan llm_plan.csv --clocks 900 1200 1500 1800 2100 full --command "<llama-bench command>"
 ```
 
-`sweep.py` must be run from the folder that contains `measure_run.py`, in a PowerShell window opened as administrator (needed for the clock lock). New runs are written to the current folder.
+`sweep.py` must be run from the folder that contains `measure_run.py` (and `plug_check.py`, which it uses to read the battery), in a PowerShell window opened as administrator (needed for the clock lock). New runs are written to the current folder.
 
 To recompute the results from the raw data:
 
@@ -127,6 +127,7 @@ Three real tasks on the complaint data (see *Task data*), run with `run_tasks.py
 - The first summarization sweep (`summarize_plan.csv`, 28 Nov 2026) is not used: the screen was dimmed during the sweep, which lowered the rest-of-system power by about 5 W. The whole sweep was repeated in one session on 2 Dec 2026 (`summarize_v2_plan.csv`). The raw files of the first sweep stay in `data/raw/sweeps/`.
 - `analyze_sweep.py` also drops any run with a logging gap longer than 5 s. This checks the log rows, not the plug readings: when the plug misses a reading, the last value is held. In 5 of the 54 LLM task runs the plug missed more than 5 s in a row (longest 33 s, summarization `f1500_r1`). These runs are kept: GPU power stayed steady during the gaps and their energy is within the spread of the other repeats at the same clock.
 - **Idle power per sweep** (`idle_w` in `results/<task>_summary.csv` and `job_profile.csv`): the idle power of the computer with the GPU clock unlocked, estimated from the `idle1` phase of that sweep's runs. The clock lock raises only the GPU's idle power (by 2–5 W), so the rest of the system is the median of wall minus GPU power over all runs, and the GPU part is the median of the unlocked runs. Values: matrix 25.8 W, llama-bench 24.6 W, classification 26.3 W, summarization 23.0 W, synthetic data 21.2 W. `above_idle_wh` and `equal_window_wh` use this value, so the cost of keeping the clock locked counts as part of the job. The `idle2` phase is not used: right after a job it is about 4.5 W higher (fans, warm GPU).
+- **GPU energy** in all results is NVML power readings × time. Since December 2026 the run file also has `gpu_energy_mj`, NVML's cumulative energy counter (blank if the GPU does not report it), and `measure_run.py` prints the load's GPU energy from the counter next to power × time. A first check on pc-1 (matrix job, one run per setting, 9 Dec 2026) shows that power × time understates GPU energy more at low clocks: 4% below the counter at full speed and 16% below at 900 MHz, so the GPU saving at 900 MHz is 29% by power × time but 19% by the counter. On the second laptop power × time was about 10% above the counter (`test/llm-estimation-test`, Test 4), but there too it showed larger GPU savings. **GPU savings in the result tables above are therefore too large;** wall energy, the main result, does not depend on NVML.
 - `job_profile.csv` is the per-job summary used as input for the scheduler.
 
 ## Task data

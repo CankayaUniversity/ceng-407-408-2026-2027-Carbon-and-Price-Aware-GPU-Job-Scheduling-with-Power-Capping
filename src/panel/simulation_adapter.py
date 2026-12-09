@@ -10,7 +10,7 @@ import pandas as pd
 _SIM_DIR = Path(__file__).resolve().parents[1] / "simulation"
 if str(_SIM_DIR) not in sys.path:
     sys.path.insert(0, str(_SIM_DIR))
-from model import Objective, load_market, load_profile, TIMEZONE
+from model import Job, Objective, forecast_view, load_market, load_profile, to_seconds, TIMEZONE
 from simulate import simulate, summarize
 
 
@@ -52,3 +52,26 @@ def run_comparison(market: pd.DataFrame, profile: pd.DataFrame, *, first_day, la
         raise ValueError("No simulation days returned")
     summary = summarize(days).replace([float('inf'), -float('inf')], float('nan'))
     return days, summary
+
+
+def decision_context(market: pd.DataFrame, profile: pd.DataFrame, *, day, arrival_hour,
+                     window_hours, carbon_info, plan_publish_hour) -> pd.DataFrame:
+    """Reconstruct the engine's arrival-time signals alongside hindsight values.
+
+    Values are hourly; the final hour may only partially overlap the deadline window.
+    This is an explanatory view, not an additional scheduler.
+    """
+    arrival = pd.Timestamp(day).normalize().tz_localize(TIMEZONE) + pd.Timedelta(hours=arrival_hour)
+    deadline = arrival + pd.Timedelta(hours=window_hours)
+    view = forecast_view(market, Job(arrival, deadline, profile), carbon_info, plan_publish_hour)
+    hours = pd.date_range(arrival.floor("h"), deadline.ceil("h"), freq="h", inclusive="left")
+    starts = to_seconds(hours)
+    actual = market.loc[hours]
+    return pd.DataFrame({
+        "timestamp": hours,
+        "hours_after_arrival": (hours - arrival).total_seconds() / 3600,
+        "price_at_arrival": view.price.mean(starts, starts + 3600),
+        "price_actual": actual.price.to_numpy(),
+        "carbon_at_arrival": view.ci.mean(starts, starts + 3600),
+        "carbon_actual": actual.ci.to_numpy(),
+    })
