@@ -2,26 +2,33 @@
 
 Builds an hourly table of electricity price and grid carbon intensity for Türkiye from EPİAŞ Transparency Platform data.
 
-Current range: 2021-01 to 2026-10
-
 ## Run
 
 Requires `pip install -r requirements.txt` and EPİAŞ credentials in `.env`.
 
 ```bash
-python src/data_pipeline/fetch_data.py      # 1. download raw data 
-python src/data_pipeline/build_dataset.py   # 2. build the table   -> data/processed/hourly.parquet
+python src/data_pipeline/update.py          # fetch new + recent months, rebuild data/processed/hourly.parquet
+python src/data_pipeline/update.py --full   # fetch every month again
+python src/data_pipeline/build_dataset.py   # rebuild only, from the raw files on disk
 ```
 
-The date range is set in `config.py` (`START`, `END`). `END` must be at least ~2 months ago, because unlicensed generation (`ren-ul-gen`) is published with a delay. `build_dataset.py` prints a report (missing hours, share of hours with carbon intensity).
+`update.py` fetches every month up to the last complete one that is missing on disk, plus the last 3 months again (`REVISION_MONTHS` in `config.py`), because `ren-ul-gen` arrives 1–2 months late and can be revised. A month that fails or comes back empty is reported and skipped; the others are kept, and the next run tries it again. `kgup-v1` starts at 2023-01 (all zeros before).
+
+There is no hard-coded end date. The table ends at the newest month that every call has data for, which is usually limited by `ren-ul-gen`. To see the current range, check the first line of the `build_dataset.py` report (`dataset end: ...`) or the newest `ren-ul-gen` month in `data/raw/MANIFEST.csv`.
+
+## Raw data
+
+Raw data is stored per call and month in `data/raw/<call>/YYYY-MM.parquet` and is not committed. `data/raw/MANIFEST.csv` is committed and has one row per file: `call, month, fetched_at, rows, expected_rows, sha256`. `rows < expected_rows` means the month has missing hours.
+
+`migrate_raw.py` is a one-off that splits the old single-file raw data (`data/raw/<call>.parquet`) into monthly files without calling the API.
 
 ## Updating the data
 
 The file is always `data/processed/hourly.parquet`; versions are tracked with git, not file names.
 
-1. Move `END` forward in `config.py`, then run `fetch_data.py` and `build_dataset.py`.
-2. Check the report, and check that values in the old range did not change (`rt-gen` can be revised later).
-3. Update "Current range" above, commit, then `git tag data-YYYY-MM` and `git push origin data-YYYY-MM`.
+1. Run `update.py` and check its warnings and the build report.
+2. Check `git diff data/raw/MANIFEST.csv`: changed `sha256` values outside the new months mean EPİAŞ revised them.
+3. Commit `hourly.parquet` and `MANIFEST.csv`, then `git tag data-YYYY-MM` and `git push origin data-YYYY-MM`.
 
 Experiments must not use the whole table: fix a date range in the experiment's own config, and state which data tag the results were produced with.
 
