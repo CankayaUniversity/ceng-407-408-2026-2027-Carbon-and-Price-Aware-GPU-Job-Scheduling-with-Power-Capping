@@ -36,6 +36,9 @@ jobs:
       - name: Check dependencies
         run: python -m pip check
 
+      - name: Test data pipeline
+        run: cd src/data_pipeline && python -m pytest -q
+
       - name: Test panel
         run: cd src/panel && python -m pytest -q
 
