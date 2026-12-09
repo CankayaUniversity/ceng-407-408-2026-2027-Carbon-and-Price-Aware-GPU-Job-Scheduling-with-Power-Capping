@@ -8,7 +8,7 @@ import pandas as pd
 import raw_store
 from config import PROCESSED_DIR, HOURLY_PATH, EMISSION_FACTORS, KGUP_TO_RTGEN
 
-RT_GEN_META = {"date", "hour", "total", "importExport", "fetched_at"}
+RT_GEN_META = {"date", "hour", "total", "importExport"}
 REPORT_COLUMNS = ["ptf_try", "gen_licensed_mwh", "gen_unlicensed_mwh", "ci", "ci_planned"]
 
 
@@ -84,7 +84,9 @@ def report(hourly, gen):
 
 
 def main():
-    end = raw_store.data_end(raw_store.read_manifest())
+    manifest = raw_store.read_manifest()
+    end = raw_store.data_end(manifest)
+    raw_store.check_complete(manifest, end)
     print(f"dataset end: {end} (newest month with data for every call)")
     ptf, gen, ul = load("ptf", end), load("rt-gen", end), load("ren-ul-gen", end)
     kgup = load("kgup-v1", end).rename(columns=KGUP_TO_RTGEN)

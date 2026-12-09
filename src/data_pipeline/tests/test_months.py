@@ -66,7 +66,7 @@ def test_data_end_follows_the_slowest_call():
 
 
 def test_data_end_requires_every_call():
-    with pytest.raises(AssertionError):
+    with pytest.raises(SystemExit, match="no months for"):
         data_end(manifest([("ptf", "2026-11", 720)]))
 
 

@@ -44,7 +44,7 @@ def call_with_retry(eptr, call, start, end):
             time.sleep(wait)
 
 
-def fetch_month(eptr, call, month):
+def fetch_month(eptr, call, month, kept):
     """Fetch one month and save it. Returns a manifest row, or None if nothing was saved."""
     df = call_with_retry(eptr, call, month.start_time.strftime("%Y-%m-%d"),
                          month.end_time.strftime("%Y-%m-%d"))
@@ -53,24 +53,31 @@ def fetch_month(eptr, call, month):
         print(f"  WARNING {call} {month}: 0 rows, not saved (not published yet?)")
         return None
     fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    df["fetched_at"] = fetched_at
-    row = raw_store.write_month(call, month, df, fetched_at)
+    row = raw_store.save_month(call, month, df, fetched_at)
+    if row is None:
+        old = raw_store.existing_rows(call, month)
+        print(f"  WARNING {call} {month}: {len(df)} rows, fewer than the {old} on disk; kept the old file")
+        kept.append(f"{call} {month} ({len(df)} < {old} rows)")
+        return None
     note = "" if len(df) == expected else f"  WARNING expected {expected}"
     print(f"  {call} {month}: {len(df)} rows{note}")
     return row
 
 
 def update(eptr, full=False):
-    """Fetch the selected months for every call. A failed month is reported and skipped."""
+    """Fetch the selected months for every call. A failed month is reported and skipped.
+
+    Returns the failed months and the months whose shorter download was not saved.
+    """
     manifest = raw_store.read_manifest()
-    failed = []
+    failed, kept = [], []
     for call in CALLS:
         months = raw_store.months_to_fetch(call, raw_store.existing_months(call), full=full)
         print(f"{call}: {len(months)} months ({months[0]} .. {months[-1]})" if months
               else f"{call}: up to date")
         for month in months:
             try:
-                row = fetch_month(eptr, call, month)
+                row = fetch_month(eptr, call, month, kept)
             except Exception as e:
                 print(f"  ERROR {call} {month}: {e}")
                 failed.append(f"{call} {month}")
@@ -78,7 +85,7 @@ def update(eptr, full=False):
             if row:
                 # saved per month, so the manifest always matches the files on disk
                 manifest = raw_store.update_manifest(manifest, [row])
-    return failed
+    return failed, kept
 
 
 def main():
@@ -91,10 +98,12 @@ def main():
     from eptr2 import EPTR2
     eptr = EPTR2(use_dotenv=True, recycle_tgt=True)
 
-    failed = update(eptr, full=args.full)
+    failed, kept = update(eptr, full=args.full)
     if not args.no_build:
         print()
         build_dataset.main()
+    if kept:
+        print(f"\n{len(kept)} months came back shorter; old files kept: {', '.join(kept)}")
     if failed:
         print(f"\n{len(failed)} months failed (run update again): {', '.join(failed)}")
         sys.exit(1)
