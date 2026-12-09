@@ -42,3 +42,27 @@ def test_insufficient_coverage():
     market, profile = fixtures()
     with pytest.raises(ValueError):
         run_comparison(market, profile, first_day="2026-01-05", last_day="2026-01-05")
+
+
+@pytest.mark.parametrize("info", ["naive", "planned"])
+def test_decision_context_is_arrival_information_not_hindsight(info):
+    from simulation_adapter import decision_context
+    market, profile = fixtures()
+    # Distinct daily signals make persistence and hindsight distinguishable.
+    market["price"] = [1 + i / 24 for i in range(len(market))]
+    market["ci_licensed_only"] = [.2 + i / 1000 for i in range(len(market))]
+    market["ci_planned"] = [.3 + i / 1000 for i in range(len(market))]
+    market["ci"] = .8
+    arrival = pd.Timestamp("2026-01-02 18:00", tz="Europe/Istanbul")
+    context = decision_context(market, profile, day=arrival.date(), arrival_hour=18,
+                               window_hours=14.25, carbon_info=info, plan_publish_hour=23)
+    assert len(context) == 15
+    assert context.timestamp.iloc[0] == arrival
+    assert context.hours_after_arrival.tolist() == list(range(15))
+    next_day = context.iloc[6]
+    assert next_day.price_at_arrival == pytest.approx(market.loc[next_day.timestamp, "price"])
+    assert next_day.price_actual == pytest.approx(next_day.price_at_arrival)
+    signal = "ci_planned" if info == "planned" else "ci_licensed_only"
+    assert next_day.carbon_at_arrival == pytest.approx(market.loc[next_day.timestamp - pd.Timedelta(days=1), signal])
+    assert next_day.carbon_actual == pytest.approx(.8)
+    assert context.carbon_at_arrival.ne(context.carbon_actual).all()

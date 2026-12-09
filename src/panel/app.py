@@ -6,9 +6,10 @@ import json
 import altair as alt
 import pandas as pd
 import streamlit as st
-from data_loader import MARKET_FILE, PROFILES_FILE, load_job_profiles, load_market_data
+from data_loader import MARKET_FILE, load_market_data
+from profile_sources import PROFILE_SOURCES, file_version, load_measured_profiles, pareto_mask, run_identifier
 from profile_analysis import compare_profiles
-from simulation_adapter import load_market, load_profile, run_comparison
+from simulation_adapter import decision_context, load_market, load_profile, run_comparison
 
 st.set_page_config(page_title="CO₂RE | Energy-aware GPU scheduling", layout="wide")
 
@@ -21,14 +22,22 @@ def simulation_market(version):
     return load_market()
 
 @st.cache_data(show_spinner=False)
-def profiles_data(version):
-    return load_job_profiles()
+def profiles_data(path, version):
+    return load_measured_profiles(path)
 
 @st.cache_data(show_spinner=False)
-def calculate(version, profile_version, **params):
+def calculate(version, profile_path, profile_version, **params):
     market = simulation_market(version)
-    profile = load_profile(params.pop("job"), params.pop("energy"), params.pop("size"))
+    profile = load_profile(params.pop("job"), params.pop("energy"), params.pop("size"), path=profile_path)
     return run_comparison(market, profile, **params)
+
+
+@st.cache_data(show_spinner=False)
+def context_data(version, profile_path, profile_version, day, params):
+    profile = load_profile(params["job"], params["energy"], params["size"], path=profile_path)
+    return decision_context(simulation_market(version), profile, day=day,
+                            **{key: params[key] for key in ("arrival_hour", "window_hours",
+                                                           "carbon_info", "plan_publish_hour")})
 
 
 @st.cache_data(show_spinner=False)
@@ -43,11 +52,18 @@ st.title("CO₂RE")
 st.markdown("**Carbon- and Price-Aware GPU Job Scheduling with Power Capping**")
 st.caption("Çankaya University · Computer Engineering · CENG 407–408")
 st.info("Historical research prototype — explores measured GPU workloads and compares scheduling strategies. No live GPU control or job execution.")
+st.sidebar.header("CO₂RE · Research data")
+source_id = st.sidebar.selectbox("Measured configuration", list(PROFILE_SOURCES),
+                                 format_func=lambda value: PROFILE_SOURCES[value].label)
+source = PROFILE_SOURCES[source_id]
+profile_path = source.path
+st.sidebar.caption(f"LLM workloads: {source.llm_model}")
+st.sidebar.caption("This selection applies to GPU profiles and scheduling. The PCs use different LLM models; this is not an isolated GPU benchmark.")
 try:
-    market_version = MARKET_FILE.stat().st_mtime_ns
-    profile_version = PROFILES_FILE.stat().st_mtime_ns
+    market_version = file_version(MARKET_FILE)
+    profile_version = file_version(profile_path)
     market = market_data(market_version)
-    profiles = profiles_data(profile_version)
+    profiles = profiles_data(profile_path, profile_version)
 except (OSError, ValueError, ImportError) as exc:
     st.error(f"Required data could not be loaded: {exc}")
     st.stop()
@@ -88,11 +104,10 @@ def energy_label(value):
 def job_label(value):
     return {"llm_classify_480": "LLM classification · 480 requests", "llm_summarize_120": "LLM summarization · 120 requests", "llm_synth_32": "LLM synthetic generation · 32 requests"}.get(value, value)
 
-st.sidebar.header("CO₂RE · Research data")
 st.sidebar.caption(f"{start} → {end}")
 st.sidebar.metric("Measured workloads", len(jobs))
 st.sidebar.caption("Türkiye local time · Europe/Istanbul")
-st.sidebar.caption("RTX 4060 Laptop GPU · measured clock settings")
+st.sidebar.caption("Measured clock settings · no live GPU control")
 st.sidebar.divider()
 st.sidebar.markdown("**Explore the prototype**")
 st.sidebar.caption("1. Market data — inspect prices and carbon intensity.\n\n2. GPU profiles — compare measured settings.\n\n3. Scheduling — compare six historical strategies.")
@@ -141,8 +156,9 @@ with market_tab:
 
 with gpu_tab:
     st.header("Measured GPU workload comparison")
+    st.caption(f"{source.label} · LLM workloads: {source.llm_model}")
     a, b = st.columns(2)
-    job = a.selectbox("Workload", jobs, format_func=job_label, key="profile_job")
+    job = a.selectbox("Workload", jobs, format_func=job_label, key=f"profile_job_{source_id}")
     energy_mode = b.radio("Energy accounting", list(ENERGY_LABELS), format_func=energy_label, horizontal=True, key="profile_energy")
     st.caption("Above-idle assumes the laptop is on anyway; total wall energy includes all consumption during the job.")
     subset = profiles.loc[profiles.job == job]
@@ -154,6 +170,7 @@ with gpu_tab:
         if "job_description" in comparison:
             st.caption(str(comparison.job_description.iloc[0]))
         comparison["GPU setting"] = comparison.setting.map(setting_label)
+        comparison["pareto_efficient"] = pareto_mask(comparison)
         lowest = comparison.loc[comparison.selected_energy_wh.idxmin()]
         fastest = comparison.loc[comparison.duration_s.idxmin()]
         c1, c2, c3 = st.columns(3)
@@ -171,11 +188,14 @@ with gpu_tab:
             st.subheader(energy_label(energy_mode))
             st.altair_chart(profile_chart(comparison, "selected_energy_wh", "Wh", "#10b981"), use_container_width=True)
         st.subheader("Trade-off: runtime vs. energy")
+        efficient = comparison.loc[comparison.pareto_efficient, "GPU setting"].tolist()
+        st.caption("Energy–runtime efficient settings (measured averages): " + ", ".join(efficient) +
+                   ". No other tested setting is at least as good in both metrics and strictly better in one.")
         scatter = alt.Chart(comparison).mark_circle(size=105, opacity=0.9).encode(
             x=alt.X("duration_s:Q", title="Runtime (s)", scale=alt.Scale(zero=False)),
             y=alt.Y("selected_energy_wh:Q", title="Energy (Wh)", scale=alt.Scale(zero=False)),
             color=alt.Color("GPU setting:N", title="GPU setting"),
-            tooltip=["GPU setting:N", alt.Tooltip("duration_s:Q", title="Seconds", format=".1f"), alt.Tooltip("selected_energy_wh:Q", title="Wh", format=".3f")],
+            tooltip=["GPU setting:N", alt.Tooltip("duration_s:Q", title="Seconds", format=".1f"), alt.Tooltip("selected_energy_wh:Q", title="Wh", format=".3f"), alt.Tooltip("pareto_efficient:N", title="Non-dominated")],
         ).properties(height=270)
         st.altair_chart(scatter, use_container_width=True)
         st.subheader("Difference from full speed")
@@ -190,15 +210,18 @@ with gpu_tab:
             tooltip=["GPU setting:N", "Metric:N", alt.Tooltip("Percent:Q", format=".2f")],
         ).properties(height=290)
         st.altair_chart(grouped, use_container_width=True)
-        display = comparison[[c for c in ["setting", "clock_mhz", "n_runs", "duration_s", "duration_sd_s", "energy_wh", "above_idle_wh", "selected_energy_wh", "energy_saving_pct", "runtime_change_pct"] if c in comparison]]
-        display_labels = {"setting": "GPU setting", "clock_mhz": "Clock (MHz)", "n_runs": "Runs", "duration_s": "Runtime (s)", "duration_sd_s": "Runtime SD (s)", "energy_wh": "Wall (Wh)", "above_idle_wh": "Above idle (Wh)", "selected_energy_wh": "Selected energy (Wh)", "energy_saving_pct": "Energy saving (%)", "runtime_change_pct": "Runtime change (%)"}
+        display = comparison[[c for c in ["setting", "clock_mhz", "n_runs", "duration_s", "duration_sd_s", "energy_wh", "above_idle_wh", "selected_energy_wh", "energy_saving_pct", "runtime_change_pct", "pareto_efficient"] if c in comparison]]
+        display_labels = {"setting": "GPU setting", "clock_mhz": "Clock (MHz)", "n_runs": "Runs", "duration_s": "Runtime (s)", "duration_sd_s": "Runtime SD (s)", "energy_wh": "Wall (Wh)", "above_idle_wh": "Above idle (Wh)", "selected_energy_wh": "Selected energy (Wh)", "energy_saving_pct": "Energy saving (%)", "runtime_change_pct": "Runtime change (%)", "pareto_efficient": "Non-dominated"}
         display_ui = display.assign(setting=display.setting.map(setting_label)).rename(columns=display_labels)
         st.dataframe(display_ui.round(3), hide_index=True)
-        csv_button("Download profile comparison", display.assign(job=job, energy_basis=energy_mode), "gpu_profile_comparison.csv", "profile_csv")
-        st.caption("Clock locking (MHz), not direct watt-based power capping. Measured workloads on one laptop; no extrapolation to other hardware.")
+        csv_button("Download profile comparison", display.assign(job=job, energy_basis=energy_mode,
+                   **source.metadata(job), profile_sha256=source_hash(profile_path, profile_version)),
+                   f"gpu_profile_comparison_{source_id}.csv", "profile_csv")
+        st.caption("Clock locking (MHz), not direct watt-based power capping. Non-dominated settings use averages, not uncertainty bounds.")
 
 with simulation_tab:
     st.header("Historical scheduling comparison")
+    st.caption(f"Selected measured configuration: {source.label} · LLM workloads: {source.llm_model}")
     st.caption("Uses the shared simulation engine. One job per day; six strategies see identical workload and deadline conditions. Oracle uses hindsight and is not deployable.")
     with st.expander("How do the six strategies differ?"):
         st.markdown("""
@@ -218,12 +241,12 @@ The objective guides decisions using information available at arrival (except Or
     if max_day < min_day:
         st.warning("Insufficient historical market coverage.")
     else:
-        with st.form("simulation_controls"):
+        with st.form(f"simulation_controls_{source_id}"):
             a, b, c = st.columns(3)
             with a:
                 first_day = st.date_input("First arrival date", max_day, min_value=min_day, max_value=max_day)
                 last_day = st.date_input("Last arrival date", max_day, min_value=min_day, max_value=max_day)
-                sim_job = st.selectbox("Measured workload", jobs, format_func=job_label, key="sim_job")
+                sim_job = st.selectbox("Measured workload", jobs, format_func=job_label, key=f"sim_job_{source_id}")
                 size = st.number_input("Copies of measured workload", 1, 100, 1, help="Linearly scales measured energy and runtime; not additional measured runs.")
             with b:
                 arrival_hour = st.number_input("Arrival hour (local)", 0, 23, 18)
@@ -235,29 +258,30 @@ The objective guides decisions using information available at arrival (except Or
                 objective = st.selectbox("Objective", ["cost", "carbon", "combined"], format_func=lambda x: {"cost": "Minimize electricity cost", "carbon": "Minimize estimated CO₂", "combined": "Cost + priced CO₂"}[x])
                 carbon_price = st.number_input("Carbon price (TRY/kg CO₂, combined only)", min_value=0.0, value=5.0)
                 carbon_info = st.selectbox("Carbon information at arrival", ["naive", "planned"], format_func=lambda x: {"naive": "Persistence forecast (naive)", "planned": "Published KGÜP plan"}[x], help="Only information available at arrival is used by non-oracle strategies.")
-                plan_hour = st.number_input("Assumed KGÜP publication hour", 0, 23, 23, help="Model assumption, used only with planned carbon information.")
+                plan_hour = st.number_input("Assumed KGÜP publication hour", 0, 23, 23, help="Conservative assumption, not a verified publication time. If the next day’s plan is not available at arrival, repeat the same hour of the latest published plan. Used only with planned information.")
             submitted = st.form_submit_button("Run strategy comparison", type="primary")
         if submitted:
-            st.session_state.pop("comparison_result", None)
+            st.session_state.pop("comparison_result_v3", None)
             params = dict(job=sim_job, energy=energy, size=size, first_day=first_day, last_day=last_day, arrival_hour=arrival_hour, window_hours=window_hours, step_min=step_min, objective=objective, carbon_price=carbon_price if objective == "combined" else 0.0, carbon_info=carbon_info, plan_publish_hour=plan_hour, duration_margin=margin_pct/100)
             try:
                 with st.spinner("Comparing scheduling strategies..."):
-                    days, summary = calculate(market_version, profile_version, **params)
-                metadata = dict(params, timezone="Europe/Istanbul",
+                    days, summary = calculate(market_version, profile_path, profile_version, **params)
+                metadata = dict(params, timezone="Europe/Istanbul", **source.metadata(sim_job),
                                 market_sha256=source_hash(MARKET_FILE, market_version),
-                                profile_sha256=source_hash(PROFILES_FILE, profile_version))
-                if (MARKET_FILE.stat().st_mtime_ns, PROFILES_FILE.stat().st_mtime_ns) != (market_version, profile_version):
+                                profile_sha256=source_hash(profile_path, profile_version))
+                metadata["run_id"] = run_identifier(metadata)
+                if (file_version(MARKET_FILE), file_version(profile_path)) != (market_version, profile_version):
                     raise ValueError("Source data changed during the run. Run the comparison again.")
-                st.session_state.comparison_result = (params, days, summary, market_version, profile_version, metadata)
+                st.session_state.comparison_result_v3 = (params, days, summary, market_version, profile_version, source_id, metadata)
             except (ValueError, KeyError, OSError, ImportError) as exc:
                 st.error(f"Simulation could not run: {exc}")
-        if "comparison_result" in st.session_state and len(st.session_state.comparison_result) == 6:
-            params, days, summary, mv, pv, metadata = st.session_state.comparison_result
-            if (mv, pv) != (market_version, profile_version):
-                st.warning("Source data changed. Run the comparison again.")
+        if "comparison_result_v3" in st.session_state and len(st.session_state.comparison_result_v3) == 7:
+            params, days, summary, mv, pv, saved_source, metadata = st.session_state.comparison_result_v3
+            if (mv, pv, saved_source) != (market_version, profile_version, source_id):
+                st.warning("Configuration or source data changed. Run the comparison again.")
             else:
-                st.caption(f"Results: {job_label(params['job'])} × {params['size']} · {params['first_day']} to {params['last_day']} · {energy_label(params['energy'])} · {params['objective']} · {params['carbon_info']} information")
-                st.caption("Results remain tied to the last submitted parameters, not unsaved form edits.")
+                st.caption(f"Results: {source.label} · {job_label(params['job'])} × {params['size']} · {params['first_day']} to {params['last_day']} · {energy_label(params['energy'])} · {params['objective']} · {params['carbon_info']} information")
+                st.caption(f"Run ID: {metadata['run_id']} · Results remain tied to the last submitted parameters, not unsaved form edits.")
                 with st.expander("Submitted run parameters and data fingerprints"):
                     st.json(json.loads(json.dumps(metadata, default=str)))
                 objective_unit = "kg CO₂" if params["objective"] == "carbon" else "TRY"
@@ -290,7 +314,7 @@ The objective guides decisions using information available at arrival (except Or
                 st.dataframe(summary_ui.rename(columns={"Objective": f"Objective ({objective_unit})"}).round(4), hide_index=True)
                 st.caption("Savings percentages are relative to Immediate. Missing values indicate a zero baseline or an undefined comparison.")
                 st.subheader("Daily scheduling decisions")
-                chosen = st.selectbox("Arrival date in results", sorted(days.day.unique()), key="result_day")
+                chosen = st.selectbox("Arrival date in results", sorted(days.day.unique()), key=f"result_day_{metadata['run_id']}")
                 daily = days.loc[days.day == chosen].copy()
                 daily["strategy"] = daily.strategy.map(STRATEGY_LABELS)
                 deadline = pd.Timestamp(chosen, tz="Europe/Istanbul") + pd.Timedelta(hours=params["arrival_hour"] + params["window_hours"])
@@ -306,18 +330,37 @@ The objective guides decisions using information available at arrival (except Or
                 limit = alt.Chart(pd.DataFrame({"deadline_h": [params["window_hours"]]})).mark_rule(color="#f59e0b", strokeDash=[5, 4], strokeWidth=2).encode(x="deadline_h:Q", tooltip=[alt.Tooltip("deadline_h:Q", title="Deadline (hours after arrival)")])
                 st.caption(f"Timeline · arrival {arrival:%d %b %H:%M} · deadline {deadline:%d %b %H:%M}. Dots mark starts; dashed line marks deadline.")
                 st.altair_chart((bars + points + limit).properties(height=235), use_container_width=True)
+                with st.expander("Decision context: information at arrival vs. hindsight"):
+                    st.caption("Reconstructed using the shared engine and the submitted parameters. The arrival-time signals include published values and persistence estimates where necessary. Hindsight values are shown for evaluation only; non-oracle strategies never use them to select a schedule.")
+                    context = context_data(market_version, profile_path, profile_version, chosen, params)
+                    context["Local hour"] = context.timestamp.dt.strftime("%d %b %H:%M")
+                    a, b = st.columns(2)
+                    for column, fields, title in ((a, ["price_at_arrival", "price_actual"], "Price (TRY/kWh)"),
+                                                   (b, ["carbon_at_arrival", "carbon_actual"], "CO₂ indicator (kg/kWh)")):
+                        signals = context[["hours_after_arrival", "Local hour", *fields]].rename(columns={fields[0]: "At arrival", fields[1]: "Hindsight (scoring)"})
+                        signals = signals.melt(id_vars=["hours_after_arrival", "Local hour"], var_name="Series", value_name="Value")
+                        chart = alt.Chart(signals).mark_line(point=True).encode(
+                            x=alt.X("hours_after_arrival:Q", title="Hourly interval start (hours after arrival)"),
+                            y=alt.Y("Value:Q", title=title),
+                            color=alt.Color("Series:N", scale=alt.Scale(domain=["At arrival", "Hindsight (scoring)"], range=["#38bdf8", "#64748b"]), title=None),
+                            tooltip=["Local hour:N", "Series:N", alt.Tooltip("Value:Q", format=".5g")],
+                        ).properties(height=250)
+                        column.altair_chart(chart, use_container_width=True)
+                    st.caption("Each point describes the corresponding hourly interval. The final interval may be only partly inside the deadline window.")
                 # Preserve timezone in CSV; render local timestamps explicitly in the table.
                 for col in ("start", "end", "deadline"):
                     daily[col] = daily[col].dt.strftime("%Y-%m-%d %H:%M:%S")
                 daily_ui = daily.assign(setting=daily.setting.map(setting_label), energy_wh=daily.energy_kwh*1000, carbon_g=daily.carbon_kg*1000).drop(columns=["energy_kwh", "carbon_kg"]).rename(columns={"day": "Arrival date", "strategy": "Strategy", "start": "Start (local)", "end": "End (local)", "setting": "GPU setting", "duration_s": "Runtime (s)", "cost_tl": "Cost (TRY)", "carbon_g": "CO₂ (g)", "energy_wh": "Energy (Wh)", "objective": "Objective", "deadline_met": "Deadline met", "deadline": "Deadline (local)"})
                 st.dataframe(daily_ui.rename(columns={"Objective": f"Objective ({objective_unit})"}).round(5), hide_index=True)
                 a, b, c = st.columns(3)
+                export_identity = {"run_id": metadata["run_id"], "profile_source_id": source_id}
+                suffix = f"{source_id}_{metadata['run_id']}"
                 with a:
-                    csv_button("Download daily results", days, "simulation_days.csv", "days_csv")
+                    csv_button("Download daily results", days.assign(**export_identity), f"simulation_days_{suffix}.csv", "days_csv")
                 with b:
-                    csv_button("Download strategy summary", summary.reset_index(), "simulation_summary.csv", "summary_csv")
+                    csv_button("Download strategy summary", summary.reset_index().assign(**export_identity), f"simulation_summary_{suffix}.csv", "summary_csv")
                 with c:
-                    st.download_button("Download run parameters", json.dumps(metadata, default=str, indent=2), "simulation_params.json", "application/json", key="params_json")
+                    st.download_button("Download run parameters", json.dumps(metadata, default=str, indent=2), f"simulation_params_{suffix}.json", "application/json", key="params_json")
                 st.caption("Keep the parameters JSON with both CSV files to reproduce the same historical run. CSVs retain the engine's original kWh, kg and TRY units.")
         st.caption("Assumptions: linear scaling of measured workload duration/energy, uniform energy over runtime, one decision at arrival (no later re-planning). Prices are wholesale PTF; carbon is a calculated average-grid indicator. Combined objective = TRY cost + carbon price × kg CO₂. The oracle shares the chosen duration margin and is a hindsight reference, not a real deployment.")
 st.divider()
