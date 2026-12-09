@@ -7,7 +7,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 from data_loader import MARKET_FILE, load_market_data
-from profile_sources import PROFILE_SOURCES, file_version, load_measured_profiles, pareto_mask, run_identifier
+from profile_sources import PROFILE_SOURCES, add_profile_uncertainty, file_version, load_measured_profiles, pareto_mask, run_identifier
 from profile_analysis import compare_profiles
 from simulation_adapter import decision_context, load_market, load_profile, run_comparison
 
@@ -90,12 +90,19 @@ def strategy_chart(frame, field, title):
     ).properties(height=230)
 
 
-def profile_chart(frame, field, title, color):
-    return alt.Chart(frame).mark_bar(color=color, cornerRadiusEnd=3).encode(
+def profile_chart(frame, field, sd, title, color):
+    base = alt.Chart(frame).encode(
         x=alt.X("GPU setting:N", sort=frame["GPU setting"].tolist(), title=None, axis=alt.Axis(labelAngle=0)),
+    )
+    bars = base.mark_bar(color=color, cornerRadiusEnd=3).encode(
         y=alt.Y(f"{field}:Q", title=title),
-        tooltip=[alt.Tooltip("GPU setting:N"), alt.Tooltip(f"{field}:Q", title=title, format=".3f")],
-    ).properties(height=250)
+        tooltip=[alt.Tooltip("GPU setting:N"), alt.Tooltip(f"{field}:Q", title="Mean", format=".3f"),
+                 alt.Tooltip(f"{sd}:Q", title="Sample SD", format=".3f"), "n_runs:Q"],
+    )
+    errors = base.mark_rule(color="#94a3b8", strokeWidth=2).encode(
+        y=alt.Y(f"{field}_lower:Q", title=title), y2=f"{field}_upper:Q",
+    )
+    return (bars + errors).properties(height=250)
 
 
 def energy_label(value):
@@ -164,7 +171,13 @@ with gpu_tab:
     subset = profiles.loc[profiles.job == job]
     try:
         comparison = compare_profiles(subset, energy_mode)
-    except ValueError as exc:
+        runs_path = source.runs_path(job)
+        runs_version = file_version(runs_path)
+        comparison = add_profile_uncertainty(comparison, runs_path, energy_mode)
+        runs_sha256 = source_hash(runs_path, runs_version)
+        if file_version(runs_path) != runs_version:
+            raise ValueError("Individual run data changed. Reload the profile comparison.")
+    except (OSError, ValueError) as exc:
         st.warning(str(exc))
     else:
         if "job_description" in comparison:
@@ -175,29 +188,42 @@ with gpu_tab:
         fastest = comparison.loc[comparison.duration_s.idxmin()]
         c1, c2, c3 = st.columns(3)
         c1.metric("Tested settings", len(comparison))
-        c2.metric("Lowest energy", f"{lowest.selected_energy_wh:.3f} Wh", help=setting_label(lowest.setting))
-        c3.metric("Shortest runtime", f"{fastest.duration_s:.1f} s", help=setting_label(fastest.setting))
-        st.caption(f"Lowest energy: {setting_label(lowest.setting)} · Fastest: {setting_label(fastest.setting)}")
+        c2.metric("Lowest mean energy", f"{lowest.selected_energy_wh:.3f} Wh", help=setting_label(lowest.setting))
+        c3.metric("Shortest mean runtime", f"{fastest.duration_s:.1f} s", help=setting_label(fastest.setting))
+        st.caption(f"Lowest mean energy: {setting_label(lowest.setting)} · Fastest mean: {setting_label(fastest.setting)}")
         if pd.notna(lowest.energy_saving_pct):
             st.info(f"Compared with full speed, {setting_label(lowest.setting)} changes energy by a saving of {lowest.energy_saving_pct:.1f}% and runtime by {lowest.runtime_change_pct:+.1f}%. These are measured workload averages.")
         a, b = st.columns(2)
         with a:
             st.subheader("Execution time")
-            st.altair_chart(profile_chart(comparison, "duration_s", "Seconds", "#38bdf8"), use_container_width=True)
+            st.altair_chart(profile_chart(comparison, "duration_s", "duration_sd_s", "Seconds", "#38bdf8"), use_container_width=True)
         with b:
             st.subheader(energy_label(energy_mode))
-            st.altair_chart(profile_chart(comparison, "selected_energy_wh", "Wh", "#10b981"), use_container_width=True)
+            st.altair_chart(profile_chart(comparison, "selected_energy_wh", "selected_energy_sd_wh", "Wh", "#10b981"), use_container_width=True)
         st.subheader("Trade-off: runtime vs. energy")
         efficient = comparison.loc[comparison.pareto_efficient, "GPU setting"].tolist()
-        st.caption("Energy–runtime efficient settings (measured averages): " + ", ".join(efficient) +
-                   ". No other tested setting is at least as good in both metrics and strictly better in one.")
+        st.caption("Non-dominated settings by measured means only: " + ", ".join(efficient) +
+                   ". Small differences may reflect run-to-run variability rather than a real advantage.")
+        st.caption("Error bars show mean ± one sample standard deviation (SD), not confidence intervals. "
+                   "Only a few repeats are available; overlapping bars do not establish equivalence, "
+                   "and non-overlapping bars do not establish statistical significance.")
         scatter = alt.Chart(comparison).mark_circle(size=105, opacity=0.9).encode(
             x=alt.X("duration_s:Q", title="Runtime (s)", scale=alt.Scale(zero=False)),
             y=alt.Y("selected_energy_wh:Q", title="Energy (Wh)", scale=alt.Scale(zero=False)),
             color=alt.Color("GPU setting:N", title="GPU setting"),
-            tooltip=["GPU setting:N", alt.Tooltip("duration_s:Q", title="Seconds", format=".1f"), alt.Tooltip("selected_energy_wh:Q", title="Wh", format=".3f"), alt.Tooltip("pareto_efficient:N", title="Non-dominated")],
-        ).properties(height=270)
-        st.altair_chart(scatter, use_container_width=True)
+            tooltip=["GPU setting:N", alt.Tooltip("duration_s:Q", title="Seconds", format=".1f"), alt.Tooltip("selected_energy_wh:Q", title="Wh", format=".3f"), alt.Tooltip("duration_sd_s:Q", title="Runtime SD (s)", format=".3f"), alt.Tooltip("selected_energy_sd_wh:Q", title="Energy SD (Wh)", format=".3f"), alt.Tooltip("pareto_efficient:N", title="Non-dominated by mean")],
+        )
+        runtime_errors = alt.Chart(comparison).mark_rule(color="#94a3b8", strokeWidth=2).encode(
+            x=alt.X("duration_s_lower:Q", title="Runtime (s)", scale=alt.Scale(zero=False)),
+            x2="duration_s_upper:Q",
+            y=alt.Y("selected_energy_wh:Q", title="Energy (Wh)", scale=alt.Scale(zero=False)),
+        )
+        energy_errors = alt.Chart(comparison).mark_rule(color="#94a3b8", strokeWidth=2).encode(
+            x=alt.X("duration_s:Q", title="Runtime (s)", scale=alt.Scale(zero=False)),
+            y=alt.Y("selected_energy_wh_lower:Q", title="Energy (Wh)", scale=alt.Scale(zero=False)),
+            y2="selected_energy_wh_upper:Q",
+        )
+        st.altair_chart((runtime_errors + energy_errors + scatter).properties(height=270), use_container_width=True)
         st.subheader("Difference from full speed")
         st.caption("Positive energy saving is beneficial; positive runtime change means slower execution. N/A if the reference energy is zero.")
         changes = comparison.melt(id_vars="GPU setting", value_vars=["energy_saving_pct", "runtime_change_pct"], var_name="Metric", value_name="Percent")
@@ -210,14 +236,15 @@ with gpu_tab:
             tooltip=["GPU setting:N", "Metric:N", alt.Tooltip("Percent:Q", format=".2f")],
         ).properties(height=290)
         st.altair_chart(grouped, use_container_width=True)
-        display = comparison[[c for c in ["setting", "clock_mhz", "n_runs", "duration_s", "duration_sd_s", "energy_wh", "above_idle_wh", "selected_energy_wh", "energy_saving_pct", "runtime_change_pct", "pareto_efficient"] if c in comparison]]
-        display_labels = {"setting": "GPU setting", "clock_mhz": "Clock (MHz)", "n_runs": "Runs", "duration_s": "Runtime (s)", "duration_sd_s": "Runtime SD (s)", "energy_wh": "Wall (Wh)", "above_idle_wh": "Above idle (Wh)", "selected_energy_wh": "Selected energy (Wh)", "energy_saving_pct": "Energy saving (%)", "runtime_change_pct": "Runtime change (%)", "pareto_efficient": "Non-dominated"}
+        display = comparison[[c for c in ["setting", "clock_mhz", "n_runs", "duration_s", "duration_sd_s", "energy_wh", "energy_sd_wh", "above_idle_wh", "above_idle_sd_wh", "selected_energy_wh", "selected_energy_sd_wh", "energy_saving_pct", "runtime_change_pct", "pareto_efficient"] if c in comparison]]
+        display_labels = {"setting": "GPU setting", "clock_mhz": "Clock (MHz)", "n_runs": "Runs", "duration_s": "Runtime (s)", "duration_sd_s": "Runtime SD (s)", "energy_wh": "Wall (Wh)", "energy_sd_wh": "Wall SD (Wh)", "above_idle_wh": "Above idle (Wh)", "above_idle_sd_wh": "Above-idle SD (Wh)", "selected_energy_wh": "Selected energy (Wh)", "selected_energy_sd_wh": "Selected energy SD (Wh)", "energy_saving_pct": "Energy saving (%)", "runtime_change_pct": "Runtime change (%)", "pareto_efficient": "Non-dominated by mean"}
         display_ui = display.assign(setting=display.setting.map(setting_label)).rename(columns=display_labels)
         st.dataframe(display_ui.round(3), hide_index=True)
         csv_button("Download profile comparison", display.assign(job=job, energy_basis=energy_mode,
-                   **source.metadata(job), profile_sha256=source_hash(profile_path, profile_version)),
+                   **source.metadata(job), profile_sha256=source_hash(profile_path, profile_version),
+                   runs_file=runs_path.name, runs_sha256=runs_sha256, pareto_basis="measured_means"),
                    f"gpu_profile_comparison_{source_id}.csv", "profile_csv")
-        st.caption("Clock locking (MHz), not direct watt-based power capping. Non-dominated settings use averages, not uncertainty bounds.")
+        st.caption("Clock locking (MHz), not direct watt-based power capping. Pareto labels use means only. Above-idle SD is computed from individual runs, not wall-energy SD.")
 
 with simulation_tab:
     st.header("Historical scheduling comparison")
