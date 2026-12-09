@@ -25,8 +25,11 @@ RATE_LIMIT_WAIT_S = 60
 #   Workshop, 2020.
 EMISSION_FACTORS = {
     "lignite": 1.122, "asphaltiteCoal": 1.078, "blackCoal": 1.045,
-    "importCoal": 0.800, "naturalGas": 0.400, "lng": 0.400,
-    "fueloil": 1.240, "naphta": 1.240, "geothermal": 0.580,
+    "importCoal": 0.800, "naturalGas": 0.400,
+    "lng": 0.400,     # not in the ETKB list; assumed equal to naturalGas
+    "fueloil": 1.240,
+    "naphta": 1.240,  # not in the ETKB list; assumed equal to fueloil
+    "geothermal": 0.580,
     "dammedHydro": 0.0, "river": 0.0, "wind": 0.0, "sun": 0.0,
     "biomass": 0.0, "wasteheat": 0.0,
 }
