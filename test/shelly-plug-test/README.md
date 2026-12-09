@@ -21,7 +21,7 @@ All measurements so far were made on **one laptop**, not on a desktop PC as writ
 
 **Battery.** Because a laptop battery can store or release energy, the plug could miss or add energy. In all plug validation tests (`data/raw/plug_validation/`), the battery state was logged every second and stayed `Idle` for the whole test. Sweeps before December 2026 did not log the battery state; since then `measure_run.py` logs it every second in the run file (columns `batt_status`, `batt_charge_mw`, `batt_discharge_mw`, Windows only) and warns at the end of a run if the battery was charging or discharging.
 
-**Idle power.** A first idle baseline of the whole computer was about 26.9 W (median of three 10-minute blocks, 29 Oct 2026; `data/raw/idle/`). Idle power changes from day to day, so each sweep now uses its own idle power (see *Data notes*). The browser was closed during measurements, because a browser using the GPU kept idle power near 41 W.
+**Idle power.** A first idle baseline of the whole computer was about 26.9 W (median of three 10-minute blocks, 29 Oct 2026; `data/raw/idle/`). Idle power changes from day to day, so each sweep now uses its own idle power (see *Data notes*). The browser was closed during measurements, because a browser using the GPU kept idle power near 41 W. Reading the GPU with NVML once per second does not raise idle power on this laptop: three 5-minute blocks without NVML (`plug_check.py`), with NVML (`idle_baseline.py`) and without NVML again gave medians of 24.1, 24.9 and 25.1 W (9 Dec 2026, `data/raw/idle/`); the GPU stayed at about 2.2 W while polled. On the second laptop NVML polling did raise idle power (`test/llm-estimation-test`).
 
 ## Repository structure
 
