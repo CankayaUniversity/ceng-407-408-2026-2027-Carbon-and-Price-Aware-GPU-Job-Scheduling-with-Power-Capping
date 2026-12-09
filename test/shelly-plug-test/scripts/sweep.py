@@ -11,6 +11,8 @@ DEFAULT_PLAN = "sweep_plan.csv"
 CONTROL_WORK = 1990
 CONTROL_HISTORY = "control_history.csv"
 PLAN_FIELDS = ["order", "label", "clock", "repeat", "status", "run_id"]
+BATTERY_EXIT_CODE = 3  # same value as in measure_run.py
+MAX_BATTERY_RUNS_IN_A_ROW = 2
 
 
 def nvidia_smi(*args):
@@ -33,6 +35,7 @@ def last_run_row():
 
 
 def run_one(label, clock, work, plug_ip, command=None):
+    """Run measure_run.py once; returns its runs.csv row and whether the battery was charging or discharging."""
     code, output = lock_clock(clock)
     if code != 0 or "not supported" in output.lower():
         raise RuntimeError(f"Could not apply clock setting ({clock}): {output}")
@@ -42,7 +45,7 @@ def run_one(label, clock, work, plug_ip, command=None):
         result = subprocess.run([sys.executable, "measure_run.py", "--label", label, "--plug-ip", plug_ip, *load])
     finally:
         nvidia_smi("-rgc")
-    if result.returncode != 0:
+    if result.returncode not in (0, BATTERY_EXIT_CODE):
         raise RuntimeError(f"Run {label} failed (code {result.returncode})")
 
     row = last_run_row()
@@ -53,14 +56,16 @@ def run_one(label, clock, work, plug_ip, command=None):
         if deviation > 0.05:
             print(f"WARNING: {label} average clock {row['avg_clock_mhz']} MHz, target {clock} MHz. "
                   f"The lock may not have held.")
-    return row
+    return row, result.returncode == BATTERY_EXIT_CODE
 
 
 def control_run(reference, tolerance, plug_ip):
-    row = run_one(f"control_{datetime.now():%m%d_%H%M}", "full", CONTROL_WORK, plug_ip)
+    row, battery = run_one(f"control_{datetime.now():%m%d_%H%M}", "full", CONTROL_WORK, plug_ip)
     energy = float(row["wall_energy_wh"])
     deviation = 100 * (energy / reference - 1)
-    passed = abs(deviation) <= tolerance
+    passed = abs(deviation) <= tolerance and not battery
+    if battery:
+        print("The battery was charging or discharging during the control run, so it does not count.")
     new_file = not os.path.exists(CONTROL_HISTORY)
     with open(CONTROL_HISTORY, "a", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -131,9 +136,20 @@ def run_plan(args, plan, remaining):
             print("\n### External command warm-up run (loads the model file; not part of the results) ###")
             run_one(f"warmup_command_{datetime.now():%H%M}", "full", args.work, args.plug_ip, args.command)
 
+        battery_in_a_row = 0
         for i, p in enumerate(remaining, 1):
             print(f"\n### {i}/{len(remaining)}  elapsed {(time.monotonic() - start) / 60:.0f} min ###")
-            row = run_one(p["label"], p["clock"], args.work, args.plug_ip, args.command)
+            row, battery = run_one(p["label"], p["clock"], args.work, args.plug_ip, args.command)
+            if battery:
+                battery_in_a_row += 1
+                print(f"   -> {p['label']}: the battery was charging or discharging; the run stays pending "
+                      f"and is repeated when the same command is run again.")
+                if battery_in_a_row >= MAX_BATTERY_RUNS_IN_A_ROW:
+                    print(f"{battery_in_a_row} runs in a row were affected by the battery; sweep stopped. "
+                          f"Check the charger and the battery, then run the same command again.")
+                    break
+                continue
+            battery_in_a_row = 0
             p["status"], p["run_id"] = "done", row["run_id"]
             write_plan(args.plan, plan)
             print(f"   -> {p['label']}: {float(row['duration_s']):.0f} s, {float(row['wall_energy_wh']):.3f} Wh")
@@ -142,6 +158,9 @@ def run_plan(args, plan, remaining):
     finally:
         nvidia_smi("-rgc")
         print("Clock lock removed.")
+    pending = sum(p["status"] != "done" for p in plan)
+    if pending:
+        print(f"{pending} run(s) still pending; run the same command again to do them.")
     print(f"\nTotal time: {(time.monotonic() - start) / 60:.0f} min. Results: runs.csv, plan: {args.plan}")
 
 
@@ -149,7 +168,9 @@ def main():
     args = parse_args()
     if not os.path.exists("measure_run.py"):
         sys.exit("measure_run.py is not in this folder.")
+    from measure_run import keep_awake
     check_admin()
+    keep_awake()
 
     if args.control_only:
         try:

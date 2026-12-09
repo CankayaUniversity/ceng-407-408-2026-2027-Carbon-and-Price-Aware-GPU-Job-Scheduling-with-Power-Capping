@@ -19,7 +19,7 @@ All measurements so far were made on **one laptop**, not on a desktop PC as writ
 | GPU setting | Clock lock with `nvidia-smi -lgc` (the power-limit option `-pl` is not available on this GPU) |
 | Language model | Qwen3.5-9B, Q4_K_M GGUF, served with llama.cpp b11960 |
 
-**Battery.** Because a laptop battery can store or release energy, the plug could miss or add energy. In all plug validation tests (`data/raw/plug_validation/`), the battery state was logged every second and stayed `Idle` for the whole test. The sweep scripts do not log the battery state.
+**Battery.** Because a laptop battery can store or release energy, the plug could miss or add energy. In all plug validation tests (`data/raw/plug_validation/`), the battery state was logged every second and stayed `Idle` for the whole test. Sweeps before December 2026 did not log the battery state; since then `measure_run.py` logs it every second in the run file (columns `batt_status`, `batt_charge_mw`, `batt_discharge_mw`, Windows only) and warns at the end of a run if the battery was charging or discharging.
 
 **Idle power.** A first idle baseline of the whole computer was about 26.9 W (median of three 10-minute blocks, 29 Oct 2026; `data/raw/idle/`). Idle power changes from day to day, so each sweep now uses its own idle power (see *Data notes*). The browser was closed during measurements, because a browser using the GPU kept idle power near 41 W.
 
@@ -40,8 +40,8 @@ results/                 summary tables and plots computed from data/raw
 |---|---|
 | `plug_check.py` | Logs plug power (and battery state on Windows) for 5 minutes to validate the plug |
 | `idle_baseline.py` | Measures the idle power of the computer in several blocks |
-| `measure_run.py` | Runs one job (a fixed number of matrix multiplications, or an external command) with idle phases before and after, and logs plug and GPU readings every second |
-| `sweep.py` | Runs a shuffled, repeated sweep over GPU clock settings, with a control run before the sweep |
+| `measure_run.py` | Runs one job (a fixed number of matrix multiplications, or an external command) with idle phases before and after, and logs plug, GPU and battery readings every second. Keeps Windows awake with the screen on (no sleep, no dimming) while it runs |
+| `sweep.py` | Runs a shuffled, repeated sweep over GPU clock settings, with a control run before the sweep. Keeps Windows awake with the screen on for the whole sweep |
 | `analyze_sweep.py` | Recomputes energy and duration for every valid run in a plan and writes summary tables and a plot |
 | `plot_comparison.py` | Compares the matrix job and the language-model job in one figure |
 | `build_job_profile.py` | Builds `results/job_profile.csv` (scheduler input) from the sweep summaries |
@@ -56,7 +56,7 @@ python measure_run.py --plug-ip <PLUG_IP> --label test --work 1990
 python sweep.py --plug-ip <PLUG_IP> --plan llm_plan.csv --clocks 900 1200 1500 1800 2100 full --command "<llama-bench command>"
 ```
 
-`sweep.py` must be run from the folder that contains `measure_run.py`, in a PowerShell window opened as administrator (needed for the clock lock). New runs are written to the current folder.
+`sweep.py` must be run from the folder that contains `measure_run.py` (and `plug_check.py`, which it uses to read the battery), in a PowerShell window opened as administrator (needed for the clock lock). New runs are written to the current folder.
 
 To recompute the results from the raw data:
 
