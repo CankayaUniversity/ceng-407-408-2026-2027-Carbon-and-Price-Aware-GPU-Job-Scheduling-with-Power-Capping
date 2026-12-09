@@ -5,6 +5,7 @@ import multiprocessing as mp
 import os
 import statistics
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ except ImportError:
 
 DEVICE = "pc-1"
 TEMP_LIMIT_C = 92
+BATTERY_EXIT_CODE = 3  # exit code when the battery was charging or discharging; sweep.py repeats such runs
 
 PHASE, TIME, WALL, GPU, TEMP, CLOCK, WORK = range(7)
 
@@ -342,6 +344,7 @@ def main():
     print_summary(args, state, file_name, run_id, elapsed, n, r)
     if elapsed:
         append_run_row(args, state, file_name, run_id, elapsed, start_utc, end_utc, r)
+    sys.exit(BATTERY_EXIT_CODE if state.battery_active_s else 0)
 
 
 if __name__ == "__main__":
