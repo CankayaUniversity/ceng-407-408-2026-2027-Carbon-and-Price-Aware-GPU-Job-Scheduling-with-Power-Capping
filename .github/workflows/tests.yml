@@ -1,0 +1,46 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install requests
+
+      - name: Check dependencies
+        run: python -m pip check
+
+      - name: Test panel
+        run: cd src/panel && python -m pytest -q
+
+      - name: Test simulation
+        run: cd src/simulation && python -m pytest -q
+
+      - name: Test shelly-plug-test
+        run: cd test/shelly-plug-test && python -m pytest -q
