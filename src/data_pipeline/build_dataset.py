@@ -5,15 +5,16 @@ Method (see notebooks/EPIAS_eda.ipynb and notebooks/planned_ci_eda.ipynb)
 
 import pandas as pd
 
-from config import RAW_DIR, PROCESSED_DIR, HOURLY_PATH, EMISSION_FACTORS, KGUP_TO_RTGEN
+import raw_store
+from config import PROCESSED_DIR, HOURLY_PATH, EMISSION_FACTORS, KGUP_TO_RTGEN
 
 RT_GEN_META = {"date", "hour", "total", "importExport", "fetched_at"}
 REPORT_COLUMNS = ["ptf_try", "gen_licensed_mwh", "gen_unlicensed_mwh", "ci", "ci_planned"]
 
 
-def load(name):
-    """Read a raw file and index it by a tz-aware timestamp (start of the hour)."""
-    df = pd.read_parquet(RAW_DIR / f"{name}.parquet")
+def load(name, end):
+    """Read a call's monthly raw files up to `end` and index them by a tz-aware timestamp (start of the hour)."""
+    df = raw_store.load_call(name, end)
     df["timestamp"] = pd.to_datetime(df["date"]).dt.tz_convert("Europe/Istanbul")
     dupes = df["timestamp"].duplicated().sum()
     assert dupes == 0, f"{name}: {dupes} duplicate timestamps"
@@ -48,7 +49,7 @@ def compute_planned_ci(kgup):
     return emission_t / src.sum(axis=1, min_count=1)
 
 
-def build_hourly(ptf, gen, ul, kgup, index):
+def build_hourly(ptf, gen, ul, ci_planned, index):
     """Combine price and carbon intensity into one hourly table."""
     gen_licensed, gen_unlicensed, emission_t = compute_generation(gen, ul)
     return pd.DataFrame({
@@ -58,7 +59,7 @@ def build_hourly(ptf, gen, ul, kgup, index):
         "gen_unlicensed_mwh": gen_unlicensed,
         "ci": emission_t / (gen_licensed + gen_unlicensed),   # NaN if ren-ul-gen missing
         "ci_licensed_only": emission_t / gen_licensed,
-        "ci_planned": compute_planned_ci(kgup),               # NaN if kgup-v1 missing
+        "ci_planned": ci_planned,                             # NaN if kgup-v1 missing
         "unlicensed_available": gen_unlicensed.notna(),
     }, index=index)
 
@@ -83,12 +84,17 @@ def report(hourly, gen):
 
 
 def main():
-    ptf, gen, ul = load("ptf"), load("rt-gen"), load("ren-ul-gen")
-    kgup = load("kgup-v1").rename(columns=KGUP_TO_RTGEN)
+    end = raw_store.data_end(raw_store.read_manifest())
+    print(f"dataset end: {end} (newest month with data for every call)")
+    ptf, gen, ul = load("ptf", end), load("rt-gen", end), load("ren-ul-gen", end)
+    kgup = load("kgup-v1", end).rename(columns=KGUP_TO_RTGEN)
     check_emission_factors(gen)
-    
-    index, (gen, ptf, ul, kgup) = align_hourly(gen, ptf, ul, kgup)
-    hourly = build_hourly(ptf, gen, ul, kgup, index)
+    # computed before aligning: kgup-v1 starts in 2023, and summing rows after the NaN
+    # padding changes the last bit of the result
+    ci_planned = compute_planned_ci(kgup)
+
+    index, (gen, ptf, ul, ci_planned) = align_hourly(gen, ptf, ul, ci_planned)
+    hourly = build_hourly(ptf, gen, ul, ci_planned, index)
     
     save(hourly)
     report(hourly, gen)

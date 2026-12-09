@@ -6,15 +6,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RAW_DIR = REPO_ROOT / "data" / "raw"
 PROCESSED_DIR = REPO_ROOT / "data" / "processed"
 HOURLY_PATH = PROCESSED_DIR / "hourly.parquet"
+MANIFEST_PATH = RAW_DIR / "MANIFEST.csv"
 
-# Download range
+# Download range. There is no END: updates fetch up to the last complete month, and the
+# dataset ends at the newest month every call has data for (see raw_store.data_end).
 START = "2021-01"   # first month
-END = "2026-10"     # last month; ren-ul-gen is published with a 1-2 month delay
 CALLS = ["ptf", "rt-gen", "ren-ul-gen", "kgup-v1"]
+CALL_START = {"kgup-v1": "2023-01"}   # kgup-v1 is all zeros before 2023-01
+# Months always fetched again: ren-ul-gen arrives 1-2 months late and can be revised.
+REVISION_MONTHS = 3
 
-# EPİAŞ rate limit
-REQUEST_DELAY_S = 1        
-RATE_LIMIT_WAIT_S = 60  
+# EPİAŞ rate limit and retries
+REQUEST_DELAY_S = 1
+RATE_LIMIT_WAIT_S = 60
+MAX_ATTEMPTS = 5
 
 
 # tCO2/MWh (= kgCO2/kWh)
