@@ -21,7 +21,7 @@ DEVICE = "pc-1"
 TEMP_LIMIT_C = 92
 BATTERY_EXIT_CODE = 3  # exit code when the battery was charging or discharging; sweep.py repeats such runs
 
-PHASE, TIME, WALL, GPU, TEMP, CLOCK, WORK = range(7)
+PHASE, TIME, WALL, GPU, TEMP, CLOCK, WORK, GPU_COUNTER = range(8)
 
 
 def _cpu_burn(end_time):
@@ -77,6 +77,14 @@ def battery_row(battery, state):
     return [status, charge_mw, discharge_mw]
 
 
+def read_energy_counter(pynvml, handle):
+    """GPU energy used since the driver was loaded, in mJ, or None if the GPU does not report it."""
+    try:
+        return pynvml.nvmlDeviceGetTotalEnergyConsumption(handle)
+    except pynvml.NVMLError:
+        return None
+
+
 def read_plug(url):
     try:
         status = requests.get(url, timeout=0.8).json()
@@ -108,7 +116,7 @@ def logger(file_name, label, url, stop, state):
         writer = csv.writer(f)
         writer.writerow(["ts_utc", "device", "label", "phase", "wall_w", "wall_energy_wh",
                          "gpu_power_w", "gpu_util_pct", "gpu_temp_c", "gpu_clock_mhz", "work_done",
-                         "batt_status", "batt_charge_mw", "batt_discharge_mw"])
+                         "batt_status", "batt_charge_mw", "batt_discharge_mw", "gpu_energy_mj"])
         while not stop.is_set():
             t0 = time.monotonic()
             wall_w, wall_energy = read_plug(url) if url else (None, None)
@@ -120,13 +128,15 @@ def logger(file_name, label, url, stop, state):
             except pynvml.NVMLError as exc:
                 print("GPU read error:", exc)
                 gpu_w = util = temp = clock = None
+            counter_mj = read_energy_counter(pynvml, handle)
             if temp is not None:
                 state.last_temp_c = temp
             writer.writerow([datetime.now(timezone.utc).isoformat(), DEVICE, label, state.phase,
                              wall_w, wall_energy, None if gpu_w is None else round(gpu_w, 2),
-                             util, temp, clock, state.work_done, *battery_row(battery, state)])
+                             util, temp, clock, state.work_done, *battery_row(battery, state), counter_mj])
             f.flush()
-            state.samples.append((state.phase, time.monotonic(), wall_w, gpu_w, temp, clock, state.work_done))
+            state.samples.append((state.phase, time.monotonic(), wall_w, gpu_w, temp, clock, state.work_done,
+                                  counter_mj))
             wall_text = f"{wall_w:6.1f} W" if wall_w is not None else "  ---   "
             gpu_text = f"{gpu_w:6.1f} W" if gpu_w is not None else "  ---  "
             print(f"[{state.phase:5}] plug {wall_text}   gpu {gpu_text}   {temp} °C   {clock} MHz   "
@@ -189,6 +199,20 @@ def energy_wh(samples, phase, column):
             energy += last * dt
             duration += dt
     return energy / 3600, duration
+
+
+def counter_wh(samples, phase):
+    """GPU energy of a phase from NVML's energy counter, over the same interval as energy_wh
+    (first sample of the phase to the first sample after it); NaN if the counter is missing."""
+    start = end = None
+    for s1, s2 in zip(samples, samples[1:]):
+        if s1[PHASE] == phase:
+            if start is None:
+                start = s1[GPU_COUNTER]
+            end = s2[GPU_COUNTER]
+    if start is None or end is None:
+        return float("nan")
+    return (end - start) / 3.6e6
 
 
 def mean_of(samples, phase, column):
@@ -269,9 +293,10 @@ def compute_results(samples, url):
     idle_w = median_of(samples, "idle1", WALL)
     wall_wh, load_s = energy_wh(samples, "load", WALL)
     gpu_wh, _ = energy_wh(samples, "load", GPU)
+    gpu_wh_counter = counter_wh(samples, "load")
     above_idle_wh = wall_wh - idle_w * load_s / 3600 if url else float("nan")
     max_temp = max((s[TEMP] for s in samples if s[TEMP] is not None), default=None)
-    return {"idle_w": idle_w, "wall_wh": wall_wh, "gpu_wh": gpu_wh,
+    return {"idle_w": idle_w, "wall_wh": wall_wh, "gpu_wh": gpu_wh, "gpu_wh_counter": gpu_wh_counter,
             "above_idle_wh": above_idle_wh, "max_temp_c": max_temp}
 
 
@@ -296,6 +321,10 @@ def print_summary(args, state, file_name, run_id, elapsed, n, r):
           f"{mean_of(samples, 'load', CLOCK):.0f} MHz   max {r['max_temp_c'] or 0} °C")
     print(f"load energy      : plug {r['wall_wh']:.3f} Wh   (above idle {r['above_idle_wh']:.3f} Wh)   "
           f"gpu {r['gpu_wh']:.3f} Wh")
+    if r["gpu_wh_counter"] > 0:
+        diff = 100 * (r["gpu_wh"] / r["gpu_wh_counter"] - 1)
+        print(f"gpu energy check : NVML counter {r['gpu_wh_counter']:.3f} Wh   power x time {r['gpu_wh']:.3f} Wh "
+              f"({diff:+.1f}% vs counter)")
     if work and not args.command:
         print(f"per 1000 matmuls : plug {1000 * r['wall_wh'] / work:.3f} Wh   "
               f"above idle {1000 * r['above_idle_wh'] / work:.3f} Wh   gpu {1000 * r['gpu_wh'] / work:.3f} Wh")

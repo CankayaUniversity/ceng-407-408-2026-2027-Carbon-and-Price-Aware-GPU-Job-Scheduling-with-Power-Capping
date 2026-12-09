@@ -20,9 +20,9 @@ This protocol fixes how CO₂RE measures the energy of a GPU job, so that result
 ## 2. Before a sweep
 
 **Computer**
-- On mains power; battery full or not charging. *(A charging battery added about 40 W on the second laptop.)* If unsure, run `plug_check.py --plug-ip <IP>`; it logs the battery state.
+- On mains power; battery full or not charging. *(A charging battery added about 40 W on the second laptop.)* If unsure, run `plug_check.py --plug-ip <IP>`; it logs the battery state. `measure_run.py` also logs the battery every second and warns after a run in which the battery was charging or discharging; `sweep.py` leaves such a run pending, so it is repeated.
 - Power plan fixed and the same for the whole sweep (note which).
-- Screen brightness fixed; adaptive brightness off; "turn off screen" and "sleep" set to **Never**. *(A dimmed screen lowered the rest of the system by about 5 W and invalidated a whole sweep.)*
+- Screen brightness fixed; adaptive brightness off; "turn off screen" and "sleep" set to **Never**. *(A dimmed screen lowered the rest of the system by about 5 W and invalidated a whole sweep.)* `sweep.py` and `measure_run.py` also keep Windows awake with the screen on while they run; the settings are still made, as a second safeguard.
 - Browser closed; cloud sync and Windows updates paused; no other programs started during the sweep. *(A browser on the GPU raised idle power to about 41 W.)*
 - Wi-Fi stays on: the plug is read over the local network. With sync and updates paused, the network stays quiet.
 - Clock synchronised with internet time (NTP), so that logs from different devices line up.
@@ -79,7 +79,7 @@ This protocol fixes how CO₂RE measures the energy of a GPU job, so that result
 
 | File | Columns |
 |-|-|
-| `run_<run_id>.csv` | `ts_utc, device, label, phase, wall_w, wall_energy_wh, gpu_power_w, gpu_util_pct, gpu_temp_c, gpu_clock_mhz, work_done` |
+| `run_<run_id>.csv` | `ts_utc, device, label, phase, wall_w, wall_energy_wh, gpu_power_w, gpu_util_pct, gpu_temp_c, gpu_clock_mhz, work_done, batt_status, batt_charge_mw, batt_discharge_mw, gpu_energy_mj` (battery columns and NVML's GPU energy counter since December 2026; blank where they cannot be read) |
 | `<task>_plan.csv` | `order, label, clock, repeat, status, run_id` |
 | `runs.csv` | `run_id, device, label, mode, cpu_load, start_utc, end_utc, duration_s, work_done, idle_w, wall_energy_wh, above_idle_wh, gpu_energy_wh, avg_clock_mhz, max_temp_c, log_file` |
 
