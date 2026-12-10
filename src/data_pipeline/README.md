@@ -2,28 +2,51 @@
 
 Builds an hourly table of electricity price and grid carbon intensity for Türkiye from EPİAŞ Transparency Platform data.
 
-Current range: 2021-01 to 2026-10
-
 ## Run
 
-Requires `pip install -r requirements.txt` and EPİAŞ credentials in `.env`.
+You need `pip install -r requirements.txt` and EPİAŞ credentials in `.env`. Copy `.env.example` in the repository root to start.
 
 ```bash
-python src/data_pipeline/fetch_data.py      # 1. download raw data 
-python src/data_pipeline/build_dataset.py   # 2. build the table   -> data/processed/hourly.parquet
+python src/data_pipeline/update.py              # download new months, rebuild data/processed/hourly.parquet
+python src/data_pipeline/update.py --full       # download every month again
+python src/data_pipeline/update.py --no-build   # download only, do not rebuild
+python src/data_pipeline/build_dataset.py       # rebuild only, from the raw files on disk
 ```
 
-The date range is set in `config.py` (`START`, `END`). `END` must be at least ~2 months ago, because unlicensed generation (`ren-ul-gen`) is published with a delay. `build_dataset.py` prints a report (missing hours, share of hours with carbon intensity).
+`update.py` downloads, for each EPİAŞ call:
+
+- every month that is missing on disk or has missing hours,
+- the last 3 complete months again (`REVISION_MONTHS` in `config.py`). `ren-ul-gen` arrives 1–2 months late, and its values can change.
+
+A download replaces the file on disk only if it passes these checks: it has the needed columns, no hour twice, no hour outside the month (in Istanbul time), and no fewer rows than the file on disk. A month that fails, comes back empty or fails a check is listed at the end of the run. The next run tries it again. `kgup-v1` starts at 2023-01 because it is all zeros before.
+
+The table has no fixed end date. It ends at the newest month that has every hour for every call. This is usually limited by `ren-ul-gen`. The first line of the build report shows it (`dataset end: ...`).
+
+## Raw data
+
+Raw data is stored in `data/raw/<call>/YYYY-MM.parquet`, one file per call and month. These files are not in git.
+
+`data/raw/MANIFEST.csv` is in git. It has one row per raw file: `call, month, fetched_at, rows, expected_rows, sha256`.
+
+- `rows < expected_rows` means the month has missing hours.
+- `sha256` is a fingerprint of the values. It changes only when the data changes.
+- `fetched_at` is when the current values were first downloaded.
+
+`update.py` rebuilds the manifest from the files on disk at the end of every run. `build_dataset.py` stops if the manifest does not match the files, or if a month up to the table end is missing or incomplete; `update.py` re-fetches it. On a fresh clone there are no raw files. Use the committed `hourly.parquet`, or run `update.py`.
+
+If EPİAŞ never publishes a month (it always comes back empty), the build stops at that gap. There is no way to skip it.
 
 ## Updating the data
 
-The file is always `data/processed/hourly.parquet`; versions are tracked with git, not file names.
+Only one person runs updates. Two people updating at the same time produce conflicting `hourly.parquet` and `MANIFEST.csv` files.
 
-1. Move `END` forward in `config.py`, then run `fetch_data.py` and `build_dataset.py`.
-2. Check the report, and check that values in the old range did not change (`rt-gen` can be revised later).
-3. Update "Current range" above, commit, then `git tag data-YYYY-MM` and `git push origin data-YYYY-MM`.
+The file is always `data/processed/hourly.parquet`. Git tracks its versions; the file name never changes.
 
-Experiments must not use the whole table: fix a date range in the experiment's own config, and state which data tag the results were produced with.
+1. Run `update.py`. Read its warnings and the build report.
+2. Run `git diff data/raw/MANIFEST.csv`. A changed `sha256` for an old month means EPİAŞ changed its values.
+3. Commit `hourly.parquet` and `MANIFEST.csv`. Then run `git tag data-YYYY-MM` and `git push origin data-YYYY-MM`.
+
+Experiments must not use the whole table. Fix a date range in the experiment's config, and write down the data tag the results come from.
 
 ## Output: `data/processed/hourly.parquet`
 
@@ -35,7 +58,7 @@ Experiments must not use the whole table: fix a date range in the experiment's o
 | `gen_unlicensed_mwh` | MWh | Unlicensed generation (`ren-ul-gen`), mostly solar |
 | `ci` | kgCO₂/kWh | Carbon intensity, unlicensed generation included. **Use this one.** |
 | `ci_licensed_only` | kgCO₂/kWh | Same without unlicensed generation (comparison only) |
-| `ci_planned` | kgCO₂/kWh | Planned `ci` from the KGÜP plan (`kgup-v1`), known the day before. Includes unlicensed solar; slightly cleaner than actual `ci`. Available from 2023-01-01; `kgup-v1` is all zeros before that |
+| `ci_planned` | kgCO₂/kWh | Planned `ci` from the KGÜP generation plan (`kgup-v1`), known the day before. Includes unlicensed solar. Slightly lower than the actual `ci`. Available from 2023-01-01 |
 | `unlicensed_available` | bool | Whether unlicensed data exists for that hour |
 
 ## Method

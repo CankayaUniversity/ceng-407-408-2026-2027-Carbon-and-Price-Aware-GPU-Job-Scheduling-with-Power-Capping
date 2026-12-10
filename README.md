@@ -65,8 +65,8 @@ See the [simulation documentation](src/simulation/README.md) for configuration o
 ### Data Pipeline
 
 ```bash
-python src/data_pipeline/fetch_data.py
-python src/data_pipeline/build_dataset.py
+python src/data_pipeline/update.py          # fetch new months and rebuild
+python src/data_pipeline/build_dataset.py   # rebuild only
 ```
 
 Fetching new market data requires EPİAŞ credentials. See the [data pipeline documentation](src/data_pipeline/README.md) for configuration and dataset details.
@@ -74,7 +74,7 @@ Fetching new market data requires EPİAŞ credentials. See the [data pipeline do
 ## Testing
 
 ```bash
-python -m pytest src/panel/tests src/simulation/tests -v
+python -m pytest src/panel/tests src/simulation/tests src/data_pipeline/tests -v
 ```
 
 ## Contributing
