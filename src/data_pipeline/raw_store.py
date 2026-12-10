@@ -193,14 +193,23 @@ def data_end(manifest):
 
 
 def check_gaps(manifest, end):
-    """Stop if a month up to `end` is missing, so the table never has a silent gap."""
-    gaps = []
+    """Stop if a month up to `end` is missing or incomplete, so the table never has a silent gap."""
+    gaps, short = [], []
     for call in CALLS:
-        listed = set(manifest.loc[manifest["call"] == call, "month"])
+        rows = manifest.loc[manifest["call"] == call].set_index("month")["rows"]
         months = pd.period_range(CALL_START.get(call, START), end, freq="M")
-        missing = [str(m) for m in months if str(m) not in listed]
+        missing = [str(m) for m in months if str(m) not in rows.index]
         if missing:
             gaps.append(f"  {call}: {', '.join(missing)}")
+        partial = [f"{m} ({rows[str(m)]}/{expected_rows(m)} rows)" for m in months
+                   if str(m) in rows.index and rows[str(m)] < expected_rows(m)]
+        if partial:
+            short.append(f"  {call}: {', '.join(partial)}")
+    problems = []
     if gaps:
-        raise SystemExit(f"Months missing up to {end}:\n" + "\n".join(gaps)
-                         + "\nRun src/data_pipeline/update.py to fetch them.")
+        problems.append(f"Months missing up to {end}:\n" + "\n".join(gaps))
+    if short:
+        problems.append(f"Months incomplete up to {end}:\n" + "\n".join(short))
+    if problems:
+        raise SystemExit("\n".join(problems)
+                         + "\nRun src/data_pipeline/update.py to fetch or re-fetch them.")

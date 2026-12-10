@@ -105,6 +105,16 @@ def test_missing_month_stops_the_build(raw_dir):
         raw_store.check_gaps(raw_store.scan_disk(), SEP)
 
 
+def test_incomplete_older_month_stops_the_build(raw_dir):
+    store(["2026-08", "2026-09"])
+    aug = pd.Period("2026-08", freq="M")
+    raw_store.month_path("rt-gen", aug).unlink()
+    raw_store.save_month("rt-gen", aug, month_frame("rt-gen", aug, rows=500))
+    with pytest.raises(SystemExit, match=r"incomplete[\s\S]*rt-gen: 2026-08 \(500/744 rows\)"
+                                         r"[\s\S]*update\.py"):
+        raw_store.check_gaps(raw_store.scan_disk(), SEP)
+
+
 def test_fetched_at_changes_only_when_the_values_change(raw_dir):
     store(["2026-09"], ["ptf"])
     path = raw_store.month_path("ptf", SEP)

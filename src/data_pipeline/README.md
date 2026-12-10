@@ -32,7 +32,7 @@ Raw data is stored in `data/raw/<call>/YYYY-MM.parquet`, one file per call and m
 - `sha256` is a fingerprint of the values. It changes only when the data changes.
 - `fetched_at` is when the current values were first downloaded.
 
-`update.py` rebuilds the manifest from the files on disk at the end of every run. `build_dataset.py` stops if the manifest does not match the files, or if a month inside the table range is missing. On a fresh clone there are no raw files. Use the committed `hourly.parquet`, or run `update.py`.
+`update.py` rebuilds the manifest from the files on disk at the end of every run. `build_dataset.py` stops if the manifest does not match the files, or if a month up to the table end is missing or incomplete; `update.py` re-fetches it. On a fresh clone there are no raw files. Use the committed `hourly.parquet`, or run `update.py`.
 
 If EPİAŞ never publishes a month (it always comes back empty), the build stops at that gap. There is no way to skip it.
 
