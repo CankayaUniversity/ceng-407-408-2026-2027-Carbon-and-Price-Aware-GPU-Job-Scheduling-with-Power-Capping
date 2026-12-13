@@ -1,8 +1,9 @@
+
 # CO₂RE — Carbon- and Price-Aware GPU Job Scheduling with Power Capping
 
 **Çankaya University · Computer Engineering · CENG 407–408 · 2026–2027**
 
-CO₂RE is a capstone research project investigating energy-efficient scheduling of deferrable GPU workloads based on electricity prices, estimated grid carbon intensity, and job deadlines. The project combines historical electricity market data, measured GPU workload profiles, and scheduling strategies to evaluate energy, cost, carbon, and runtime trade-offs.
+CO₂RE is a capstone research project investigating energy-efficient scheduling of deferrable GPU workloads based on electricity prices, estimated grid carbon intensity, and job deadlines. The project combines historical electricity market data, measured GPU workload profiles, job duration and energy estimation, and scheduling strategies to evaluate energy, cost, carbon, and runtime trade-offs.
 
 For project documentation, planning, and research details, see the [Project Wiki](https://github.com/CankayaUniversity/ceng-407-408-2026-2027-Carbon-and-Price-Aware-GPU-Job-Scheduling-with-Power-Capping/wiki).
 
@@ -12,6 +13,7 @@ For project documentation, planning, and research details, see the [Project Wiki
 | --- | --- |
 | [`src/data_pipeline/`](src/data_pipeline/README.md) | EPİAŞ electricity market and carbon intensity data pipeline |
 | [`src/simulation/`](src/simulation/README.md) | Historical simulation and scheduling strategy evaluation |
+| [`src/job_profiler/`](src/job_profiler/README.md) | Token-based job duration and energy estimation |
 | [`src/panel/`](src/panel/README.md) | Interactive Streamlit dashboard |
 | [`data/processed/`](data/processed/) | Processed historical market datasets |
 | [`notebooks/`](notebooks/) | Exploratory data analysis and research notebooks |
@@ -20,9 +22,9 @@ For project documentation, planning, and research details, see the [Project Wiki
 
 ## Installation
 
-Use Python 3.11 and run all commands from the repository root.
+Use Python 3.11 and run the following commands from the repository root.
 
-The data pipeline, simulation engine, dashboard, and their tests share a single virtual environment and the root `requirements.txt`.
+The data pipeline, simulation engine, job profiler, dashboard, and their tests share a single virtual environment and the root `requirements.txt`.
 
 ### Windows (PowerShell)
 
@@ -62,6 +64,14 @@ python src/simulation/simulate.py
 
 See the [simulation documentation](src/simulation/README.md) for configuration options, strategies, assumptions, and reproducible experiment outputs.
 
+### Job Profiler
+
+```bash
+python src/job_profiler/job_profiler.py predict --model src/job_profiler/co2re_job_model.json --task summarize --prompt-tokens 600
+```
+
+See the [job profiler documentation](src/job_profiler/README.md) for training, prediction, validation, and model limitations.
+
 ### Data Pipeline
 
 ```bash
@@ -73,9 +83,19 @@ Fetching new market data requires EPİAŞ credentials. See the [data pipeline do
 
 ## Testing
 
+Run the tests from their respective component directories:
+
 ```bash
-python -m pytest src/panel/tests src/simulation/tests src/data_pipeline/tests -v
+python -m pytest -v
 ```
+
+For the job profiler, run from the repository root:
+
+```bash
+python -m pytest src/job_profiler/tests -v
+```
+
+See the [CI workflow](.github/workflows/tests.yml) for the full test configuration and dependencies.
 
 ## Contributing
 
