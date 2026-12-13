@@ -45,5 +45,8 @@ jobs:
       - name: Test simulation
         run: cd src/simulation && python -m pytest -q
 
+      - name: Test job profiler
+        run: python -m pytest -q src/job_profiler/tests
+
       - name: Test shelly-plug-test
         run: cd test/shelly-plug-test && python -m pytest -q
