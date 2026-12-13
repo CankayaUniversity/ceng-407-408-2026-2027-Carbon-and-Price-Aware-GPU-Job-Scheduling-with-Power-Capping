@@ -59,6 +59,11 @@ Examples:
 - Raw measurement files are never edited after they are committed. A refactor must not change results: recompute derived tables from the raw data and confirm they are identical before committing.
 - Hardware measurements (GPU clock or power changes, plug logging) are started by a person, never by an agent.
 
+## Automated testing
+
+See [Automated Testing and Coverage](.github/TESTING.md)
+for local coverage commands, CI test suites and reports.
+
 ## AI coding agents
 
 Agents (Claude Code, Codex, Cursor, ...) follow the same rules. Do not let an agent read `.env` or other credential files, and review every change an agent makes before committing. Claude Code permissions are set in `.claude/settings.json`.
