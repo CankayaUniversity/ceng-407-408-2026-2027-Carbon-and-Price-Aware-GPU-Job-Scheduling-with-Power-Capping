@@ -3,6 +3,9 @@
 .eptr2-tgt
 data/*
 !data/processed/
+!data/raw/
+data/raw/*
+!data/raw/MANIFEST.csv
 __pycache__/
 .ipynb_checkpoints/
 .claude/settings.local.json

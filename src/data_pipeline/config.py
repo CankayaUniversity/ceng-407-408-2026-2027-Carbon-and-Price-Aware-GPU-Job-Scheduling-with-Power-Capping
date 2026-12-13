@@ -6,15 +6,20 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RAW_DIR = REPO_ROOT / "data" / "raw"
 PROCESSED_DIR = REPO_ROOT / "data" / "processed"
 HOURLY_PATH = PROCESSED_DIR / "hourly.parquet"
+MANIFEST_PATH = RAW_DIR / "MANIFEST.csv"
 
-# Download range
-START = "2021-01"   # first month
-END = "2026-10"     # last month; ren-ul-gen is published with a 1-2 month delay
+# Months to download. There is no end month: updates go up to the last complete month.
+START = "2021-01"
 CALLS = ["ptf", "rt-gen", "ren-ul-gen", "kgup-v1"]
+CALL_START = {"kgup-v1": "2023-01"}   # kgup-v1 is all zeros before 2023-01
+# The last 3 months are always downloaded again: ren-ul-gen arrives 1-2 months late
+# and its values can change.
+REVISION_MONTHS = 3
 
-# EPİAŞ rate limit
-REQUEST_DELAY_S = 1        
-RATE_LIMIT_WAIT_S = 60  
+# EPİAŞ allows only a few requests per minute.
+REQUEST_DELAY_S = 1
+RATE_LIMIT_WAIT_S = 60
+MAX_ATTEMPTS = 5
 
 
 # tCO2/MWh (= kgCO2/kWh)
@@ -35,12 +40,20 @@ EMISSION_FACTORS = {
 }
 
 
-# kgup-v1 (Turkish names) -> rt-gen names. kgup-v1 `diger` and rt-gen-only
-# asphaltiteCoal, lng, wasteheat have no match (~0.5% of generation).
-# kgup-v1 is all zeros before 2023-01-01.
+# kgup-v1 uses Turkish names. This maps them to the rt-gen names.
+# kgup-v1 `diger` and the rt-gen-only asphaltiteCoal, lng and wasteheat have no match
+# (~0.5% of generation).
 KGUP_TO_RTGEN = {
     "linyit": "lignite", "tasKomur": "blackCoal", "ithalKomur": "importCoal",
     "dogalgaz": "naturalGas", "fuelOil": "fueloil", "nafta": "naphta",
     "jeotermal": "geothermal", "barajli": "dammedHydro", "akarsu": "river",
     "ruzgar": "wind", "gunes": "sun", "biokutle": "biomass",
+}
+
+# Columns the build needs from each call. A download without them is not saved.
+COLUMNS = {
+    "ptf": ["date", "price", "priceEur"],
+    "rt-gen": ["date", "total", "importExport", *EMISSION_FACTORS],
+    "ren-ul-gen": ["date", "toplam"],
+    "kgup-v1": ["date", *KGUP_TO_RTGEN],
 }

@@ -11,37 +11,6 @@ PROFILES_FILE = (
 )
 
 
-def load_market_data(path: Path = MARKET_FILE) -> pd.DataFrame:
-    """Return market data with naive Europe/Istanbul-local hourly timestamps.
-
-    The original Parquet timestamps use Europe/Istanbul; stripping the timezone
-    here is only for local historical visualization, not for scheduling UTC jobs.
-    """
-    if not path.is_file():
-        raise FileNotFoundError(f"Market data not found: {path}")
-    df = pd.read_parquet(path)
-    if "timestamp" not in df.columns:
-        if df.index.name != "timestamp":
-            raise ValueError("Market file has no timestamp index or column")
-        df = df.reset_index()
-    required = {"timestamp", "ptf_try", "ci"}
-    missing = required - set(df.columns)
-    if missing:
-        raise ValueError(f"Market dataset is missing columns: {sorted(missing)}")
-    df = df.copy()
-    ts = pd.to_datetime(df["timestamp"])
-    if ts.dt.tz is not None:
-        ts = ts.dt.tz_convert("Europe/Istanbul").dt.tz_localize(None)
-    df["timestamp"] = ts
-    for col in ("ptf_try", "ci"):
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    df = df.dropna(subset=["timestamp", "ptf_try", "ci"])
-    df = df.sort_values("timestamp").drop_duplicates("timestamp", keep="last")
-    if df.empty:
-        raise ValueError("Market dataset has no usable records")
-    return df
-
-
 def load_job_profiles(path: Path = PROFILES_FILE) -> pd.DataFrame:
     """Return wall-energy profiles measured in shelly-plug-test."""
     if not path.is_file():
