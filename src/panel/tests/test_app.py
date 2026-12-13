@@ -119,3 +119,45 @@ def test_invalid_date_range_clears_previous_results(app):
     assert any("Start date must not be after end date" in item.value for item in app.error)
     assert not any(item.value == "Strategy totals" for item in app.subheader)
     assert "comparison_result_v3" not in app.session_state
+
+@pytest.mark.parametrize("energy", ["marginal", "wall"])
+def test_estimated_job_uses_shared_scheduler(app, energy):
+    from estimated_profiles import estimate_rows, read_model, scheduler_profile
+    app.radio(key="profile_kind").set_value("estimated").run()
+    assert_healthy(app)
+    app.selectbox(key="estimated_task").set_value("summarize")
+    app.number_input(key="estimated_prompt").set_value(600)
+    app.number_input(key="estimated_count").set_value(12)
+    app.radio(key="sim_energy").set_value(energy)
+    submit(app)
+    assert_healthy(app)
+    table = result_table(app)
+    assert set(table["Strategy"]) == STRATEGIES
+    model, digest = read_model()
+    expected = scheduler_profile(estimate_rows(model, "summarize", 600, 12, energy), energy).loc["full"]
+    immediate = table.loc[table["Strategy"] == "Immediate"].iloc[0]
+    assert immediate["Runtime (s)"] == pytest.approx(expected.duration_s)
+    assert immediate["Energy (Wh)"] == pytest.approx(expected.energy_kwh * 1000, abs=1e-5)
+    metadata = app.session_state["comparison_result_v3"][-1]
+    assert metadata["profile_kind"] == "estimated"
+    assert metadata["model_sha256"] == digest
+    assert metadata["size"] == 1
+    assert metadata["request_count"] == 12
+    app.radio(key="profile_kind").set_value("measured").run()
+    assert_healthy(app)
+    assert not any(item.value == "Strategy totals" for item in app.subheader)
+
+
+def test_invalid_estimate_clears_results_and_pc2_has_no_estimator(app):
+    app.radio(key="profile_kind").set_value("estimated").run()
+    submit(app)
+    assert_healthy(app)
+    app.selectbox(key="estimated_task").set_value("synth")
+    app.number_input(key="estimated_prompt").set_value(4000)
+    submit(app)
+    assert not app.exception
+    assert any("reserved for the output" in item.value for item in app.error)
+    assert "comparison_result_v3" not in app.session_state
+    select_source(app, "pc-2")
+    assert not any(widget.label == "How would you like to define the job?" for widget in app.radio)
+    assert len(app.selectbox(key="sim_job_pc-2").options) == 3
