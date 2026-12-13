@@ -83,11 +83,18 @@ Fetching new market data requires EPİAŞ credentials. See the [data pipeline do
 
 ## Testing
 
-Run the tests from their respective component directories:
+Install the additional dependency required by the Shelly tests:
 
 ```bash
-python -m pytest -v
+python -m pip install requests
 ```
+
+Run `python -m pytest -v` from each of these directories:
+
+- `src/data_pipeline/`
+- `src/panel/`
+- `src/simulation/`
+- `test/shelly-plug-test/`
 
 For the job profiler, run from the repository root:
 
@@ -95,8 +102,7 @@ For the job profiler, run from the repository root:
 python -m pytest src/job_profiler/tests -v
 ```
 
-See the [CI workflow](.github/workflows/tests.yml) for the full test configuration and dependencies.
-
+See the [CI workflow](.github/workflows/tests.yml) for the full test configuration.
 ## Contributing
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md) for branch conventions, commit messages, data handling, and pull request reviews.
