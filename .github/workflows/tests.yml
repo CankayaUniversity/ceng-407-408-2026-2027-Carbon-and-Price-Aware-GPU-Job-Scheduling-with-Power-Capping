@@ -97,6 +97,10 @@ jobs:
           --cov-report=xml:../../test-reports/measurement/coverage.xml
           --junitxml=../../test-reports/measurement/junit.xml
 
+      - name: Publish test summary
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python .github/scripts/summarize_tests.py
+
       - name: Upload test reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
