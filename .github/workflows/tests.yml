@@ -17,6 +17,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+
     steps:
       - uses: actions/checkout@v6
         with:
@@ -26,27 +27,81 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-test.txt
 
       - name: Install dependencies
-        run: |
-          python -m pip install -r requirements.txt
-          python -m pip install requests
+        run: python -m pip install -r requirements-test.txt
 
       - name: Check dependencies
+        id: dependencies
         run: python -m pip check
 
       - name: Test data pipeline
-        run: cd src/data_pipeline && python -m pytest -q
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        working-directory: src/data_pipeline
+        run: >-
+          python -m pytest -q
+          --cov=.
+          --cov-config=../../.coveragerc
+          --cov-report=term-missing
+          --cov-report=html:../../test-reports/data-pipeline/html
+          --cov-report=xml:../../test-reports/data-pipeline/coverage.xml
+          --junitxml=../../test-reports/data-pipeline/junit.xml
 
       - name: Test panel
-        run: cd src/panel && python -m pytest -q
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        working-directory: src/panel
+        run: >-
+          python -m pytest -q
+          --cov=.
+          --cov-config=../../.coveragerc
+          --cov-report=term-missing
+          --cov-report=html:../../test-reports/panel/html
+          --cov-report=xml:../../test-reports/panel/coverage.xml
+          --junitxml=../../test-reports/panel/junit.xml
 
       - name: Test simulation
-        run: cd src/simulation && python -m pytest -q
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        working-directory: src/simulation
+        run: >-
+          python -m pytest -q
+          --cov=.
+          --cov-config=../../.coveragerc
+          --cov-report=term-missing
+          --cov-report=html:../../test-reports/simulation/html
+          --cov-report=xml:../../test-reports/simulation/coverage.xml
+          --junitxml=../../test-reports/simulation/junit.xml
 
       - name: Test job profiler
-        run: python -m pytest -q src/job_profiler/tests
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: >-
+          python -m pytest -q src/job_profiler/tests
+          --cov=src/job_profiler
+          --cov-config=.coveragerc
+          --cov-report=term-missing
+          --cov-report=html:test-reports/job-profiler/html
+          --cov-report=xml:test-reports/job-profiler/coverage.xml
+          --junitxml=test-reports/job-profiler/junit.xml
 
       - name: Test shelly-plug-test
-        run: cd test/shelly-plug-test && python -m pytest -q
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        working-directory: test/shelly-plug-test
+        run: >-
+          python -m pytest -q
+          --cov=scripts
+          --cov-config=../../.coveragerc
+          --cov-report=term-missing
+          --cov-report=html:../../test-reports/measurement/html
+          --cov-report=xml:../../test-reports/measurement/coverage.xml
+          --junitxml=../../test-reports/measurement/junit.xml
+
+      - name: Upload test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-linux
+          path: test-reports/
+          retention-days: 30
+          if-no-files-found: warn
