@@ -10,6 +10,8 @@ from data_loader import MARKET_FILE
 from profile_sources import PROFILE_SOURCES, add_profile_uncertainty, file_version, load_measured_profiles, pareto_mask, run_identifier
 from profile_analysis import compare_profiles
 from simulation_adapter import decision_context, load_market, load_profile, run_comparison
+from estimated_profiles import MODEL_PATH, TASK_LABELS, read_model, estimate_rows, scheduler_profile, profile_fingerprint
+from estimated_ui import job_inputs, render_estimated_preview
 
 from presentation import (CARBON_LABELS, ENERGY_LABELS, OBJECTIVE_LABELS, STRATEGY_LABELS,
                           STRATEGY_EXPLANATIONS, best_feasible_strategy, energy_label,
@@ -227,8 +229,24 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
     start, end = market.index[0].date(), market.index[-1].date()
     st.header("Historical scheduling comparison")
     st.markdown("**Can a different start time or GPU setting improve the outcome?**")
-    st.caption(f"Selected measured configuration: {source.label} · LLM workloads: {source.llm_model}")
-    st.caption("Choose a measured job and deadline, then compare six scheduling strategies on historical data.")
+    st.caption(f"Selected configuration: {source.label} · LLM workloads: {source.llm_model}")
+    st.caption("Choose a workload and deadline, then compare six scheduling strategies on historical data.")
+    profile_kind = "measured"
+    active_version = profile_version
+    if source_id == "pc-1":
+        profile_kind = st.radio("How would you like to define the job?", ["measured", "estimated"],
+                                format_func={"measured": "Use a measured workload", "estimated": "Estimate a new LLM job"}.__getitem__,
+                                horizontal=True, key="profile_kind",
+                                help="Use an existing experiment or estimate a custom batch from token counts.")
+    else:
+        st.caption("New-job estimates are calibrated for PC-1 only. PC-2 supports measured workloads.")
+    if profile_kind == "estimated":
+        try:
+            profiler_model, active_version = read_model()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            st.error(f"Job profiler could not be loaded: {exc}")
+            return
+        st.info("Estimate a custom batch on PC-1 (RTX 4060 Laptop GPU, Qwen3.5-9B). This does not run the model or control the GPU.")
     with st.expander("How do the six strategies differ?"):
         st.markdown("| Strategy | Decision |\n|---|---|\n" + "\n".join(
             f"| {label} | {STRATEGY_EXPLANATIONS[key]} |" for key, label in STRATEGY_LABELS.items()))
@@ -237,15 +255,19 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
     if max_day < min_day:
         st.warning("Insufficient historical market coverage.")
     else:
-        with st.form(f"simulation_controls_{source_id}"):
+        with st.form(f"simulation_controls_{source_id}_{profile_kind}"):
             left, right = st.columns(2)
             with left:
                 with st.container(border=True):
                     st.markdown("**1 · Job**")
-                    sim_job = st.selectbox("Measured workload", jobs, format_func=job_label,
-                                           key=f"sim_job_{source_id}", help="Select a measured job from the chosen laptop.")
-                    size = st.number_input("Copies of measured workload", 1, 100, 1,
-                                           help="Repeat the measured workload with linearly scaled runtime and energy.")
+                    if profile_kind == "estimated":
+                        sim_job, prompt_tokens, request_count = job_inputs(profiler_model)
+                        size = 1  # The profiler already estimates the entire batch.
+                    else:
+                        sim_job = st.selectbox("Measured workload", jobs, format_func=job_label,
+                                               key=f"sim_job_{source_id}", help="Select a measured job from the chosen laptop.")
+                        size = st.number_input("Copies of measured workload", 1, 100, 1,
+                                               help="Repeat the measured workload with linearly scaled runtime and energy.")
                     energy = st.radio("Energy basis", list(ENERGY_LABELS), format_func=energy_label,
                                       key="sim_energy", help="Choose energy above idle or all energy drawn at the wall.")
                 with st.container(border=True):
@@ -287,23 +309,46 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
             params = dict(job=sim_job, energy=energy, size=size, first_day=first_day, last_day=last_day, arrival_hour=arrival_hour, window_hours=window_hours, step_min=step_min, objective=objective, carbon_price=carbon_price if objective == "combined" else 0.0, carbon_info=carbon_info, plan_publish_hour=plan_hour, duration_margin=margin_pct/100)
             try:
                 with st.spinner("Comparing scheduling strategies..."):
-                    days, summary = calculate(market, market_version, profile_path, profile_version, **params)
-                metadata = dict(params, timezone="Europe/Istanbul", **source.metadata(sim_job),
-                                market_sha256=source_hash(MARKET_FILE, market_version),
-                                profile_sha256=source_hash(profile_path, profile_version))
+                    if profile_kind == "estimated":
+                        rows = estimate_rows(profiler_model, sim_job, prompt_tokens, request_count, energy)
+                        profile = scheduler_profile(rows, energy)
+                        engine_params = {k: v for k, v in params.items() if k not in ("job", "energy", "size")}
+                        days, summary = run_comparison(market, profile, **engine_params)
+                        provenance = dict(profile_source_id=source_id, gpu=source.gpu, llm_model=source.llm_model,
+                                          model_file="src/job_profiler/co2re_job_model.json", model_sha256=active_version,
+                                          prompt_tokens_per_request=prompt_tokens, request_count=request_count,
+                                          output_cap=profiler_model["tasks"][sim_job]["output_cap"],
+                                          output_method=profiler_model["tasks"][sim_job]["output_method"],
+                                          estimated_rows=rows, profile_sha256=profile_fingerprint(rows))
+                        current_version = read_model(MODEL_PATH)[1]
+                    else:
+                        days, summary = calculate(market, market_version, profile_path, profile_version, **params)
+                        provenance = dict(source.metadata(sim_job), profile_sha256=source_hash(profile_path, profile_version))
+                        current_version = file_version(profile_path)
+                metadata = dict(params, timezone="Europe/Istanbul", profile_kind=profile_kind, **provenance,
+                                market_sha256=source_hash(MARKET_FILE, market_version))
                 metadata["run_id"] = run_identifier(metadata)
-                if (file_version(MARKET_FILE), file_version(profile_path)) != (market_version, profile_version):
+                if (file_version(MARKET_FILE), current_version) != (market_version, active_version):
                     raise ValueError("Source data changed during the run. Run the comparison again.")
-                st.session_state.comparison_result_v3 = (params, days, summary, market_version, profile_version, source_id, metadata)
-            except (ValueError, KeyError, OSError, ImportError) as exc:
+                st.session_state.comparison_result_v3 = (params, days, summary, market_version, active_version, source_id, metadata)
+            except (ValueError, KeyError, OSError, ImportError, TypeError) as exc:
                 st.error(f"Simulation could not run: {exc}")
         if "comparison_result_v3" in st.session_state and len(st.session_state.comparison_result_v3) == 7:
             params, days, summary, mv, pv, saved_source, metadata = st.session_state.comparison_result_v3
-            if (mv, pv, saved_source) != (market_version, profile_version, source_id):
+            if ((mv, pv, saved_source) != (market_version, active_version, source_id)
+                    or metadata.get("profile_kind", "measured") != profile_kind):
                 st.warning("Configuration or source data changed. Run the comparison again.")
             else:
-                st.caption(f"Results: {source.label} · {job_label(params['job'])} × {params['size']} · {params['first_day']} to {params['last_day']} · {energy_label(params['energy'])} · {OBJECTIVE_LABELS[params['objective']]} · {CARBON_LABELS[params['carbon_info']]}")
+                if profile_kind == "estimated":
+                    job_description = (f"Estimated · {TASK_LABELS[params['job']]} · {metadata['request_count']} requests"
+                                       f" × {metadata['prompt_tokens_per_request']} input tokens")
+                    st.warning("These scheduling outcomes use predicted runtime and energy, not measurements of this job. Deadlines are simulated, not guaranteed.")
+                else:
+                    job_description = f"Measured · {job_label(params['job'])} × {params['size']}"
+                st.caption(f"Results: {source.label} · {job_description} · {params['first_day']} to {params['last_day']} · {energy_label(params['energy'])} · {OBJECTIVE_LABELS[params['objective']]} · {CARBON_LABELS[params['carbon_info']]}")
                 st.caption(f"Run ID: {metadata['run_id']} · Results remain tied to the last submitted parameters, not unsaved form edits.")
+                if profile_kind == "estimated":
+                    render_estimated_preview(metadata["estimated_rows"], metadata, setting_label)
                 with st.expander("Submitted run parameters and data fingerprints"):
                     st.json(json.loads(json.dumps(metadata, default=str)))
                 objective_unit = "kg CO₂" if params["objective"] == "carbon" else "TRY"
@@ -360,7 +405,11 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                 st.altair_chart((bars + points + limit).properties(height=235), width="stretch")
                 with st.expander("Decision context: information at arrival vs. hindsight"):
                     st.caption("Compare what was known or estimated at arrival with historical values used for scoring.")
-                    context = context_data(market, market_version, profile_path, profile_version, chosen, params)
+                    if profile_kind == "estimated":
+                        context = decision_context(market, scheduler_profile(metadata["estimated_rows"], params["energy"]),
+                                                   day=chosen, **{key: params[key] for key in ("arrival_hour", "window_hours", "carbon_info", "plan_publish_hour")})
+                    else:
+                        context = context_data(market, market_version, profile_path, profile_version, chosen, params)
                     context["Local hour"] = context.timestamp.dt.strftime("%d %b %H:%M")
                     a, b = st.columns(2)
                     for column, fields, title in ((a, ["price_at_arrival", "price_actual"], "Price (TRY/kWh)"),
@@ -381,7 +430,7 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                 daily_ui = daily.assign(setting=daily.setting.map(setting_label), energy_wh=daily.energy_kwh*1000, carbon_g=daily.carbon_kg*1000).drop(columns=["energy_kwh", "carbon_kg"]).rename(columns={"day": "Arrival date", "strategy": "Strategy", "start": "Start (local)", "end": "End (local)", "setting": "GPU setting", "duration_s": "Runtime (s)", "cost_tl": "Cost (TRY)", "carbon_g": "CO₂ (g)", "energy_wh": "Energy (Wh)", "objective": "Objective", "deadline_met": "Deadline met", "deadline": "Deadline (local)"})
                 st.dataframe(daily_ui.rename(columns={"Objective": f"Objective ({objective_unit})"}).round(5), hide_index=True)
                 a, b, c = st.columns(3)
-                export_identity = {"run_id": metadata["run_id"], "profile_source_id": source_id}
+                export_identity = {"run_id": metadata["run_id"], "profile_source_id": source_id, "profile_kind": profile_kind}
                 suffix = f"{source_id}_{metadata['run_id']}"
                 with a:
                     csv_button("Download daily results", days.assign(**export_identity), f"simulation_days_{suffix}.csv", "days_csv")
@@ -389,14 +438,11 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                     csv_button("Download strategy summary", summary.reset_index().assign(**export_identity), f"simulation_summary_{suffix}.csv", "summary_csv")
                 with c:
                     st.download_button("Download run parameters", json.dumps(metadata, default=str, indent=2), f"simulation_params_{suffix}.json", "application/json", key="params_json")
-                st.caption("Keep all three exports together to reproduce this run; the CSVs retain engine units (kWh, kg, TRY).")
-
+                st.caption("Exports use the simulation engine's units (kWh, kg, TRY).")
 
 def render_glossary():
-    with st.expander("Quick guide & glossary"):
+    with st.expander("Glossary"):
         st.markdown("""
-**Start here:** Explore an electricity market day, compare measured GPU settings, then run a historical scheduling comparison.
-
 | Term | Meaning |
 |---|---|
 | PTF / day-ahead price | Wholesale price of electricity for an hour, shown in TRY/MWh. |
@@ -404,6 +450,8 @@ def render_glossary():
 | KGÜP | Published day-ahead generation plan used to estimate carbon intensity. |
 | Persistence forecast | Repeat the same-hour pattern from recent available data. |
 | GPU clock | GPU operating frequency in MHz; it can affect runtime and energy. |
+| Token | A unit of text used by a language model; not necessarily a whole word. |
+| Estimated profile | Predicted duration and energy at each setting, rather than a new physical measurement. |
 | Above-idle energy | Energy added by the job, above the laptop's idle baseline. |
 | Total wall energy | All electricity drawn by the laptop during the job. |
 | Standard deviation (SD) | Spread across repeated measurements, not a confidence interval. |
@@ -426,6 +474,11 @@ def render_assumptions():
 - Above-idle assumes the laptop is on anyway; wall energy includes all consumption while the job runs. Above-idle SD is computed from individual runs, not wall-energy SD.
 - Error bars are mean ± one sample SD, not confidence intervals. With only a few repeats, overlapping bars do not establish equivalence and non-overlapping bars do not establish statistical significance. Non-dominated labels use measured means only.
 
+**Job estimation**
+
+- The saved profiler is calibrated for PC-1 and its Qwen3.5-9B model only. Equal-sized sequential requests use learned output lengths and measured average power. Predictions at other batch sizes require independent validation. No automatic tokenization or document splitting is performed.
+- Estimated profiles have no measured sample SD. Output-limit runtime is an estimate, not a deadline guarantee. The scheduler uses expected duration with the selected safety margin; historical cost/carbon estimates are not physical validation.
+
 **Historical scheduling**
 
 - One job per day; linear scaling of measured workload duration and energy, uniform energy over runtime, and one decision at arrival (no later re-planning). This is a research simulation, not live job execution or GPU control.
@@ -439,7 +492,6 @@ def main():
     st.set_page_config(page_title="CO₂RE | Energy-aware GPU scheduling", layout="wide")
     st.title("CO₂RE")
     st.markdown("**Carbon- and Price-Aware GPU Job Scheduling with Power Capping**")
-    st.caption("Çankaya University · Computer Engineering · CENG 407–408")
     st.info("Explore when GPU work could run more cheaply or with lower estimated CO₂. "
             "Historical research prototype — no live GPU control or job execution.")
     st.sidebar.header("CO₂RE · Research data")
@@ -460,12 +512,7 @@ def main():
     st.sidebar.caption(f"Historical coverage: {market.index[0].date()} → {market.index[-1].date()}")
     st.sidebar.metric("Measured workloads", profiles.job.nunique())
     st.sidebar.caption("All times are local to Türkiye (Europe/Istanbul).")
-    st.sidebar.divider()
-    st.sidebar.markdown("**Explore in three steps**")
-    st.sidebar.caption("1. Market data — find cheaper or lower-carbon hours.\n\n"
-                       "2. GPU profiles — compare energy and runtime.\n\n"
-                       "3. Scheduling — compare decisions and outcomes.")
-    render_glossary()
+
     market_tab, gpu_tab, simulation_tab = st.tabs(["Market data", "GPU profiles", "Scheduling comparison"])
     with market_tab:
         render_market_tab(market)
@@ -474,8 +521,8 @@ def main():
     with simulation_tab:
         render_simulation_tab(market, source, profiles, market_version, profile_version)
     st.divider()
+    render_glossary()
     render_assumptions()
-    st.caption("CO₂RE · Historical simulation and measured profile analysis · CENG 407 prototype")
 
 
 if __name__ == "__main__":
