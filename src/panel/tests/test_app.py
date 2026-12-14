@@ -125,8 +125,8 @@ def test_estimated_job_uses_shared_scheduler(app, energy):
     from estimated_profiles import estimate_rows, read_model, scheduler_profile
     app.radio(key="profile_kind").set_value("estimated").run()
     assert_healthy(app)
-    app.selectbox(key="estimated_task").set_value("summarize")
-    app.number_input(key="estimated_prompt").set_value(600)
+    app.selectbox(key="estimated_task").set_value("summarize").run()
+    app.number_input(key="estimated_prompt_summarize").set_value(600)
     app.number_input(key="estimated_count").set_value(12)
     app.radio(key="sim_energy").set_value(energy)
     submit(app)
@@ -148,16 +148,31 @@ def test_estimated_job_uses_shared_scheduler(app, energy):
     assert not any(item.value == "Strategy totals" for item in app.subheader)
 
 
-def test_invalid_estimate_clears_results_and_pc2_has_no_estimator(app):
+def test_estimated_task_limits_and_pc2_has_no_estimator(app):
     app.radio(key="profile_kind").set_value("estimated").run()
-    submit(app)
-    assert_healthy(app)
-    app.selectbox(key="estimated_task").set_value("synth")
-    app.number_input(key="estimated_prompt").set_value(4000)
-    submit(app)
-    assert not app.exception
-    assert any("reserved for the output" in item.value for item in app.error)
-    assert "comparison_result_v3" not in app.session_state
+    for task, maximum in (("classify", 4080), ("summarize", 3936), ("synth", 3696)):
+        app.selectbox(key="estimated_task").set_value(task).run()
+        assert_healthy(app)
+        prompt = app.number_input(key=f"estimated_prompt_{task}")
+        assert prompt.proto.max == maximum
+        assert 1 <= prompt.value <= maximum
+        prompt.set_value(maximum)
+        app.number_input(key="estimated_count").set_value(1)
+        submit(app)
+        assert_healthy(app)
+        assert app.session_state["comparison_result_v3"][-1]["prompt_tokens_per_request"] == maximum
     select_source(app, "pc-2")
     assert not any(widget.label == "How would you like to define the job?" for widget in app.radio)
     assert len(app.selectbox(key="sim_job_pc-2").options) == 3
+
+
+def test_invalid_estimated_date_clears_results(app):
+    app.radio(key="profile_kind").set_value("estimated").run()
+    submit(app)
+    assert_healthy(app)
+    first = by_label(app.date_input, "First arrival date").value
+    by_label(app.date_input, "Last arrival date").set_value(first - timedelta(days=1))
+    submit(app)
+    assert not app.exception
+    assert any("Start date must not be after end date" in item.value for item in app.error)
+    assert "comparison_result_v3" not in app.session_state

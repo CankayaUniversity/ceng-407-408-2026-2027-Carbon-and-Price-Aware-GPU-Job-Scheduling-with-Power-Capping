@@ -9,9 +9,11 @@ import streamlit as st
 from data_loader import MARKET_FILE
 from profile_sources import PROFILE_SOURCES, add_profile_uncertainty, file_version, load_measured_profiles, pareto_mask, run_identifier
 from profile_analysis import compare_profiles
-from simulation_adapter import decision_context, load_market, load_profile, run_comparison
-from estimated_profiles import MODEL_PATH, TASK_LABELS, read_model, estimate_rows, scheduler_profile, profile_fingerprint
-from estimated_ui import job_inputs, render_estimated_preview
+from simulation_adapter import load_market
+from estimated_profiles import MODEL_PATH, TASK_LABELS, read_model, profile_fingerprint
+from estimated_ui import job_inputs, render_estimated_preview, select_task
+from scheduling_data import (calculate, context_data, model_data, measured_schedule_profile,
+                             estimated_schedule_rows, estimated_schedule_profile, submitted_profile)
 
 from presentation import (CARBON_LABELS, ENERGY_LABELS, OBJECTIVE_LABELS, STRATEGY_LABELS,
                           STRATEGY_EXPLANATIONS, best_feasible_strategy, energy_label,
@@ -24,21 +26,6 @@ def market_data(version):
 @st.cache_data(show_spinner=False)
 def profiles_data(path, version):
     return load_measured_profiles(path)
-
-@st.cache_data(show_spinner=False)
-def calculate(_market, version, profile_path, profile_version, **params):
-    # The source version is the cache key for the already loaded market frame.
-    profile = load_profile(params.pop("job"), params.pop("energy"), params.pop("size"), path=profile_path)
-    return run_comparison(_market, profile, **params)
-
-
-@st.cache_data(show_spinner=False)
-def context_data(_market, version, profile_path, profile_version, day, params):
-    profile = load_profile(params["job"], params["energy"], params["size"], path=profile_path)
-    return decision_context(_market, profile, day=day,
-                            **{key: params[key] for key in ("arrival_hour", "window_hours",
-                                                           "carbon_info", "plan_publish_hour")})
-
 
 @st.cache_data(show_spinner=False)
 def source_hash(path, version):
@@ -242,11 +229,12 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
         st.caption("New-job estimates are calibrated for PC-1 only. PC-2 supports measured workloads.")
     if profile_kind == "estimated":
         try:
-            profiler_model, active_version = read_model()
+            profiler_model, active_version = model_data(MODEL_PATH, file_version(MODEL_PATH))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             st.error(f"Job profiler could not be loaded: {exc}")
             return
-        st.info("Estimate a custom batch on PC-1 (RTX 4060 Laptop GPU, Qwen3.5-9B). This does not run the model or control the GPU.")
+        st.info(f"Estimate a custom batch on {source.label} ({source.llm_model}). "
+                "This does not run the model or control the GPU.")
     with st.expander("How do the six strategies differ?"):
         st.markdown("| Strategy | Decision |\n|---|---|\n" + "\n".join(
             f"| {label} | {STRATEGY_EXPLANATIONS[key]} |" for key, label in STRATEGY_LABELS.items()))
@@ -255,13 +243,15 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
     if max_day < min_day:
         st.warning("Insufficient historical market coverage.")
     else:
+        if profile_kind == "estimated":
+            sim_job = select_task()
         with st.form(f"simulation_controls_{source_id}_{profile_kind}"):
             left, right = st.columns(2)
             with left:
                 with st.container(border=True):
                     st.markdown("**1 · Job**")
                     if profile_kind == "estimated":
-                        sim_job, prompt_tokens, request_count = job_inputs(profiler_model)
+                        prompt_tokens, request_count = job_inputs(profiler_model, sim_job)
                         size = 1  # The profiler already estimates the entire batch.
                     else:
                         sim_job = st.selectbox("Measured workload", jobs, format_func=job_label,
@@ -310,21 +300,20 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
             try:
                 with st.spinner("Comparing scheduling strategies..."):
                     if profile_kind == "estimated":
-                        rows = estimate_rows(profiler_model, sim_job, prompt_tokens, request_count, energy)
-                        profile = scheduler_profile(rows, energy)
-                        engine_params = {k: v for k, v in params.items() if k not in ("job", "energy", "size")}
-                        days, summary = run_comparison(market, profile, **engine_params)
+                        rows = estimated_schedule_rows(profiler_model, active_version, sim_job, prompt_tokens, request_count, energy)
+                        profile = estimated_schedule_profile(rows, energy)
                         provenance = dict(profile_source_id=source_id, gpu=source.gpu, llm_model=source.llm_model,
                                           model_file="src/job_profiler/co2re_job_model.json", model_sha256=active_version,
                                           prompt_tokens_per_request=prompt_tokens, request_count=request_count,
                                           output_cap=profiler_model["tasks"][sim_job]["output_cap"],
                                           output_method=profiler_model["tasks"][sim_job]["output_method"],
                                           estimated_rows=rows, profile_sha256=profile_fingerprint(rows))
-                        current_version = read_model(MODEL_PATH)[1]
                     else:
-                        days, summary = calculate(market, market_version, profile_path, profile_version, **params)
+                        profile = measured_schedule_profile(profile_path, profile_version, sim_job, energy, size)
                         provenance = dict(source.metadata(sim_job), profile_sha256=source_hash(profile_path, profile_version))
-                        current_version = file_version(profile_path)
+                    days, summary = calculate(market, market_version, profile, params)
+                    current_version = (read_model(MODEL_PATH)[1] if profile_kind == "estimated"
+                                       else file_version(profile_path))
                 metadata = dict(params, timezone="Europe/Istanbul", profile_kind=profile_kind, **provenance,
                                 market_sha256=source_hash(MARKET_FILE, market_version))
                 metadata["run_id"] = run_identifier(metadata)
@@ -405,11 +394,8 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                 st.altair_chart((bars + points + limit).properties(height=235), width="stretch")
                 with st.expander("Decision context: information at arrival vs. hindsight"):
                     st.caption("Compare what was known or estimated at arrival with historical values used for scoring.")
-                    if profile_kind == "estimated":
-                        context = decision_context(market, scheduler_profile(metadata["estimated_rows"], params["energy"]),
-                                                   day=chosen, **{key: params[key] for key in ("arrival_hour", "window_hours", "carbon_info", "plan_publish_hour")})
-                    else:
-                        context = context_data(market, market_version, profile_path, profile_version, chosen, params)
+                    context_profile = submitted_profile(source, profile_version, params, metadata)
+                    context = context_data(market, market_version, context_profile, chosen, params)
                     context["Local hour"] = context.timestamp.dt.strftime("%d %b %H:%M")
                     a, b = st.columns(2)
                     for column, fields, title in ((a, ["price_at_arrival", "price_actual"], "Price (TRY/kWh)"),

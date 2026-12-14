@@ -2,19 +2,24 @@
 import pandas as pd
 import streamlit as st
 
-from estimated_profiles import MAX_REQUESTS, TASK_LABELS
+from estimated_profiles import MAX_REQUESTS, TASK_LABELS, max_input_tokens
 
 
-def job_inputs(model):
-    task = st.selectbox("Task", list(TASK_LABELS), index=1, format_func=TASK_LABELS.__getitem__,
+def select_task():
+    # Outside the form: changing the task must immediately update its input limit.
+    return st.selectbox("Task", list(TASK_LABELS), index=1, format_func=TASK_LABELS.__getitem__,
                         key="estimated_task", help="Choose the language-model task to estimate.")
-    prompt = st.number_input("Input tokens per request", 1, model["context_tokens"] - 1, 600,
-                             key="estimated_prompt", help="Include instructions and the chat template; use a token count, not a word count.")
+
+
+def job_inputs(model, task):
+    maximum = max_input_tokens(model, task)
+    prompt = st.number_input("Input tokens per request", 1, maximum, min(600, maximum),
+                             key=f"estimated_prompt_{task}", help="Include instructions and the chat template; use a token count, not a word count.")
     count = st.number_input("Number of requests", 1, MAX_REQUESTS, 120, key="estimated_count",
                              help="One batch of sequential requests of the same input length; not simultaneous jobs.")
-    caps = ", ".join(f"{TASK_LABELS[t]}: {model['tasks'][t]['output_cap']}" for t in TASK_LABELS)
-    st.caption(f"Output length is estimated automatically. The {model['context_tokens']:,}-token context includes input and output. Output limits: {caps}.")
-    return task, prompt, count
+    cap = model["tasks"][task]["output_cap"]
+    st.caption(f"Up to {maximum:,} input tokens for this task; {cap:,} tokens are reserved for output in the {model['context_tokens']:,}-token context.")
+    return prompt, count
 
 
 def render_estimated_preview(rows, metadata, setting_label):
