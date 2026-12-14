@@ -47,7 +47,7 @@ def percentage(covered, total):
 
 def read_coverage(path):
     if not path.exists():
-        return ["N/A"] * 3
+        return ["N/A"] * 2
 
     root = ET.parse(path).getroot()
 
@@ -59,7 +59,6 @@ def read_coverage(path):
     return [
         percentage(covered_lines, lines),
         percentage(covered_branches, branches),
-        percentage(covered_lines + covered_branches, lines + branches),
     ]
 
 
@@ -67,8 +66,8 @@ def main():
     output = [
         "## Automated test results",
         "",
-        "| Component | Cases | Passed | Failed | Errors | Skipped | Line | Branch | Combined |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Component | Cases | Passed | Failed | Errors | Skipped | Line | Branch |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
 
     for directory, name in COMPONENTS.items():

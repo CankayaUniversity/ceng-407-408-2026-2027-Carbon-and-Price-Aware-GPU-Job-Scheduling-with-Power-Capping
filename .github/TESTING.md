@@ -36,6 +36,9 @@ Run the panel tests with coverage:
     cd ../..
 
 See [tests.yml](workflows/tests.yml) for all component commands.
+The report summary helper is tested separately:
+
+    python -m unittest discover -s .github/scripts/tests -v
 
 Generate a summary of available local reports:
 
@@ -57,9 +60,8 @@ Generated local reports are excluded from version control.
 
 - Line coverage measures executed statements.
 - Branch coverage measures executed decision paths.
-- Combined coverage accounts for both.
 
-Coverage is measured separately for each component.
+The Actions summary reports line and branch coverage separately for each component.
 Missing reports are displayed as N/A.
 
 Coverage does not guarantee correctness. Use uncovered code

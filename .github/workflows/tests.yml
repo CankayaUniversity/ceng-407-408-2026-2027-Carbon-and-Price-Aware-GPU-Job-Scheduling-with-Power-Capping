@@ -47,6 +47,10 @@ jobs:
         id: dependencies
         run: python -m pip check
 
+      - name: Test report summary helper
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python -m unittest discover -s .github/scripts/tests -v
+
       - name: Test data pipeline
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         working-directory: src/data_pipeline
