@@ -14,10 +14,10 @@ MODEL_PATH = SRC_DIR / "job_profiler" / "co2re_job_model.json"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 from job_profiler.job_profiler import predict
+from simulation_adapter import ENERGY_COLUMNS, profile_from_rows
 
 TASK_LABELS = {"classify": "Classify text", "summarize": "Summarize text", "synth": "Generate synthetic text"}
 PROFILE_SETTINGS = {"lgc_900", "lgc_1200", "lgc_1500", "lgc_1800", "lgc_2100", "full"}
-ENERGY_COLUMNS = {"wall": "energy_wh", "marginal": "above_idle_wh"}
 MAX_REQUESTS = 1000
 
 
@@ -33,6 +33,12 @@ def read_model(path: Path = MODEL_PATH):
     return model, hashlib.sha256(raw).hexdigest()
 
 
+
+def max_input_tokens(model, task: str) -> int:
+    """Reserve the task's configured output budget inside the model context."""
+    return model["context_tokens"] - model["tasks"][task]["output_cap"]
+
+
 def estimate_rows(model, task: str, prompt_tokens: int, count: int, energy: str):
     """Estimate one batch of equal-sized sequential requests; never run inference."""
     if task not in TASK_LABELS or energy not in ENERGY_COLUMNS:
@@ -40,7 +46,7 @@ def estimate_rows(model, task: str, prompt_tokens: int, count: int, energy: str)
     if type(count) is not int or not 1 <= count <= MAX_REQUESTS:
         raise ValueError(f"Number of requests must be between 1 and {MAX_REQUESTS}.")
     cap = model["tasks"][task]["output_cap"]
-    maximum = model["context_tokens"] - cap
+    maximum = max_input_tokens(model, task)
     if type(prompt_tokens) is not int or not 1 <= prompt_tokens <= maximum:
         raise ValueError(f"For {TASK_LABELS[task].lower()}, enter 1–{maximum} input tokens per request "
                          f"({cap} tokens are reserved for the output).")
@@ -65,9 +71,7 @@ def scheduler_profile(rows, energy: str) -> pd.DataFrame:
             or (numeric.duration_at_output_cap_s < numeric.duration_s).any()
             or (numeric.above_idle_wh > numeric.energy_wh).any()):
         raise ValueError("Estimated profile contains invalid duration or energy values.")
-    return pd.DataFrame({"duration_s": numeric.duration_s.to_numpy(),
-                         "energy_kwh": numeric[ENERGY_COLUMNS[energy]].to_numpy() / 1000.0},
-                        index=pd.Index(frame.setting.to_numpy(), name="setting"))
+    return profile_from_rows(numeric.assign(setting=frame.setting), energy)
 
 
 def profile_fingerprint(rows):

@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from estimated_profiles import estimate_rows, read_model, scheduler_profile, profile_fingerprint
+from estimated_profiles import estimate_rows, read_model, scheduler_profile, profile_fingerprint, max_input_tokens
 from simulation_adapter import load_profile
 
 
@@ -21,6 +21,15 @@ def test_profile_matches_shared_loader(task, energy, tmp_path):
     assert len(digest) == 64
     assert all(row["requests"] == 12 for row in rows)
     assert len(profile_fingerprint(rows)) == 64
+
+
+@pytest.mark.parametrize("task,maximum", [("classify", 4080), ("summarize", 3936), ("synth", 3696)])
+def test_task_input_boundary(task, maximum):
+    model, _ = read_model()
+    assert max_input_tokens(model, task) == maximum
+    assert len(estimate_rows(model, task, maximum, 1, "wall")) == 6
+    with pytest.raises(ValueError, match="reserved for the output"):
+        estimate_rows(model, task, maximum + 1, 1, "wall")
 
 
 def test_reference_prediction_and_batch_scaling():
