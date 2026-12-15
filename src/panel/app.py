@@ -12,6 +12,7 @@ from profile_analysis import compare_profiles
 from simulation_adapter import load_market
 from estimated_profiles import MODEL_PATH, TASK_LABELS, read_model, profile_fingerprint
 from estimated_ui import job_inputs, render_estimated_preview, select_task
+from calibration import CALIBRATION_FIELDS, validate_calibration, calibration_metadata, calibration_export
 from scheduling_data import (calculate, context_data, model_data, measured_schedule_profile,
                              estimated_schedule_rows, estimated_schedule_profile, submitted_profile)
 
@@ -230,6 +231,7 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
     if profile_kind == "estimated":
         try:
             profiler_model, active_version = model_data(MODEL_PATH, file_version(MODEL_PATH))
+            validate_calibration(profiler_model)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             st.error(f"Job profiler could not be loaded: {exc}")
             return
@@ -243,14 +245,18 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
     if max_day < min_day:
         st.warning("Insufficient historical market coverage.")
     else:
-        if profile_kind == "estimated":
-            sim_job = select_task()
-        with st.form(f"simulation_controls_{source_id}_{profile_kind}"):
+        # Estimated controls need immediate feedback. Keep them outside forms so
+        # their state reaches the backend on every edit; only the run button
+        # starts a comparison. Measured controls retain their batched form.
+        controls = (st.container() if profile_kind == "estimated"
+                    else st.form(f"simulation_controls_{source_id}_{profile_kind}"))
+        with controls:
             left, right = st.columns(2)
             with left:
                 with st.container(border=True):
                     st.markdown("**1 · Job**")
                     if profile_kind == "estimated":
+                        sim_job = select_task()
                         prompt_tokens, request_count = job_inputs(profiler_model, sim_job)
                         size = 1  # The profiler already estimates the entire batch.
                     else:
@@ -293,7 +299,9 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                                                        help="Extra runtime reserved during planning, without changing historical scoring duration.")
                 plan_hour = advanced[2].number_input("Assumed KGÜP publication hour", 0, 23, 23,
                                                      help="Conservative local publication-hour assumption for the generation plan.")
-            submitted = st.form_submit_button("Run strategy comparison", type="primary")
+            submitted = (st.button("Run strategy comparison", type="primary", key="run_estimated_comparison")
+                         if profile_kind == "estimated"
+                         else st.form_submit_button("Run strategy comparison", type="primary"))
         if submitted:
             st.session_state.pop("comparison_result_v3", None)
             params = dict(job=sim_job, energy=energy, size=size, first_day=first_day, last_day=last_day, arrival_hour=arrival_hour, window_hours=window_hours, step_min=step_min, objective=objective, carbon_price=carbon_price if objective == "combined" else 0.0, carbon_info=carbon_info, plan_publish_hour=plan_hour, duration_margin=margin_pct/100)
@@ -307,7 +315,8 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                                           prompt_tokens_per_request=prompt_tokens, request_count=request_count,
                                           output_cap=profiler_model["tasks"][sim_job]["output_cap"],
                                           output_method=profiler_model["tasks"][sim_job]["output_method"],
-                                          estimated_rows=rows, profile_sha256=profile_fingerprint(rows))
+                                          estimated_rows=rows, profile_sha256=profile_fingerprint(rows),
+                                          **calibration_metadata(sim_job, prompt_tokens, request_count))
                     else:
                         profile = measured_schedule_profile(profile_path, profile_version, sim_job, energy, size)
                         provenance = dict(source.metadata(sim_job), profile_sha256=source_hash(profile_path, profile_version))
@@ -325,7 +334,8 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
         if "comparison_result_v3" in st.session_state and len(st.session_state.comparison_result_v3) == 7:
             params, days, summary, mv, pv, saved_source, metadata = st.session_state.comparison_result_v3
             if ((mv, pv, saved_source) != (market_version, active_version, source_id)
-                    or metadata.get("profile_kind", "measured") != profile_kind):
+                    or metadata.get("profile_kind", "measured") != profile_kind
+                    or (profile_kind == "estimated" and not set(CALIBRATION_FIELDS).issubset(metadata))):
                 st.warning("Configuration or source data changed. Run the comparison again.")
             else:
                 if profile_kind == "estimated":
@@ -417,6 +427,9 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                 st.dataframe(daily_ui.rename(columns={"Objective": f"Objective ({objective_unit})"}).round(5), hide_index=True)
                 a, b, c = st.columns(3)
                 export_identity = {"run_id": metadata["run_id"], "profile_source_id": source_id, "profile_kind": profile_kind}
+                if profile_kind == "estimated":
+                    export_identity.update(prompt_tokens_per_request=metadata["prompt_tokens_per_request"],
+                                           request_count=metadata["request_count"], **calibration_export(metadata))
                 suffix = f"{source_id}_{metadata['run_id']}"
                 with a:
                     csv_button("Download daily results", days.assign(**export_identity), f"simulation_days_{suffix}.csv", "days_csv")
@@ -463,6 +476,8 @@ def render_assumptions():
 **Job estimation**
 
 - The saved profiler is calibrated for PC-1 and its Qwen3.5-9B model only. Equal-sized sequential requests use learned output lengths and measured average power. Predictions at other batch sizes require independent validation. No automatic tokenization or document splitting is performed.
+- Batch sizes that differ from the measured task size have not been independently validated. Matching that size does not reproduce the heterogeneous measured prompts.
+- Input lengths outside the task's measured prompt range are extrapolations; being within the context limit does not imply measured accuracy. Even within the measured range, new documents and batch sizes are not guaranteed to have the same accuracy.
 - Estimated profiles have no measured sample SD. Output-limit runtime is an estimate, not a deadline guarantee. The scheduler uses expected duration with the selected safety margin; historical cost/carbon estimates are not physical validation.
 
 **Historical scheduling**

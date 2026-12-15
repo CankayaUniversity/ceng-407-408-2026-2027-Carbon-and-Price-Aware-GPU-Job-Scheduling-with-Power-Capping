@@ -24,6 +24,36 @@ No EPİAŞ credentials, GPU or smart plug are needed for historical visualizatio
 
 - **Estimated jobs:** PC-1 can estimate a new LLM batch from task, input tokens per request and request count using the saved [job profiler](../job_profiler/README.md). Estimates feed the same six-strategy engine and are clearly distinguished from measurements. The GPU profiles tab remains measured-only. The generated profile, model fingerprint and request parameters are included in the exports; no job is executed.
 
+### Measured input range, context limit and batch size
+
+The input field allows the task-specific context limit (4096 minus the output cap),
+but warns immediately when the prompt length is outside the measured range.
+Defaults are rounded medians of measured request lengths, excluding warm-up rows.
+Estimated controls update independently so prompt edits do not leave other
+controls in an unsubmitted form. Only the Run strategy comparison button starts
+an estimate and scheduling comparison; displayed results remain tied to the last
+submitted parameters. Measured workloads still use a batched form.
+
+| Task | Measured input tokens | Default input | Measured batch size (default) | Measured requests across runs |
+|---|---:|---:|---:|---:|
+| Classify | 133–549 | 270 | 480 | 8,640 |
+| Summarize | 354–1,200 | 513 | 120 | 2,160 |
+| Synth | 74–87 | 77 | 32 | 576 |
+
+These bounds describe the observed PC-1 request data, not a guarantee of accuracy.
+Each task has 18 measured runs (six GPU settings, three repeats). Batch defaults
+match those runs; different batch sizes remain available but produce a separate
+warning because they have not been independently validated. Even matching the
+measured size does not reproduce the original mixed-length workload.
+Out-of-range prompt inputs and different batch sizes are flagged before submission
+and on the submitted results. The estimated-profile, daily and summary CSVs and
+run JSON preserve the input range, request count, measured batch size, both flags
+and calibration source fingerprints.
+The snapshot in `calibration.py` is derived from `llm_requests.csv` and
+`llm_request_runs.csv` under `test/shelly-plug-test/data/raw/requests/` and tied
+to the saved model's canonical JSON fingerprint. Recompute the snapshot and review
+its source-parity tests when the calibrated model or training data changes.
+
 ## Tests
 
 From the repository root, run each component's tests separately:
