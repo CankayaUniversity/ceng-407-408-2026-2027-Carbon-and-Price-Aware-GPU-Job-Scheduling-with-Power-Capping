@@ -10,7 +10,8 @@ import pandas as pd
 _SIM_DIR = Path(__file__).resolve().parents[1] / "simulation"
 if str(_SIM_DIR) not in sys.path:
     sys.path.insert(0, str(_SIM_DIR))
-from model import Job, Objective, forecast_view, load_market, load_profile, to_seconds, TIMEZONE
+from model import (ENERGY_COLUMNS, Job, Objective, forecast_view, load_market,
+                   load_profile, profile_from_rows, to_seconds, TIMEZONE)
 from simulate import simulate, summarize
 
 

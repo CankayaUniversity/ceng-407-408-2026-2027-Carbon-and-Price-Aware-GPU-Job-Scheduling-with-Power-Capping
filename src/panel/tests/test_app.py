@@ -119,3 +119,158 @@ def test_invalid_date_range_clears_previous_results(app):
     assert any("Start date must not be after end date" in item.value for item in app.error)
     assert not any(item.value == "Strategy totals" for item in app.subheader)
     assert "comparison_result_v3" not in app.session_state
+
+@pytest.mark.parametrize("energy", ["marginal", "wall"])
+def test_estimated_job_uses_shared_scheduler(app, energy):
+    from estimated_profiles import estimate_rows, read_model, scheduler_profile
+    app.radio(key="profile_kind").set_value("estimated").run()
+    assert_healthy(app)
+    app.selectbox(key="estimated_task").set_value("summarize").run()
+    app.number_input(key="estimated_prompt_summarize").set_value(600)
+    by_label(app.number_input, "Number of requests").set_value(12)
+    app.radio(key="sim_energy").set_value(energy)
+    submit(app)
+    assert_healthy(app)
+    table = result_table(app)
+    assert set(table["Strategy"]) == STRATEGIES
+    model, digest = read_model()
+    expected = scheduler_profile(estimate_rows(model, "summarize", 600, 12, energy), energy).loc["full"]
+    immediate = table.loc[table["Strategy"] == "Immediate"].iloc[0]
+    assert immediate["Runtime (s)"] == pytest.approx(expected.duration_s)
+    assert immediate["Energy (Wh)"] == pytest.approx(expected.energy_kwh * 1000, abs=1e-5)
+    metadata = app.session_state["comparison_result_v3"][-1]
+    assert metadata["profile_kind"] == "estimated"
+    assert metadata["model_sha256"] == digest
+    assert metadata["size"] == 1
+    assert metadata["request_count"] == 12
+    app.radio(key="profile_kind").set_value("measured").run()
+    assert_healthy(app)
+    assert not any(item.value == "Strategy totals" for item in app.subheader)
+
+
+def test_estimated_task_limits_and_pc2_has_no_estimator(app):
+    app.radio(key="profile_kind").set_value("estimated").run()
+    for task, maximum in (("classify", 4080), ("summarize", 3936), ("synth", 3696)):
+        app.selectbox(key="estimated_task").set_value(task).run()
+        assert_healthy(app)
+        prompt = app.number_input(key=f"estimated_prompt_{task}")
+        assert prompt.proto.max == maximum
+        from calibration import MEASURED_INPUTS, MEASURED_BATCH_SIZES
+        low, high, default, _ = MEASURED_INPUTS[task]
+        assert prompt.value == default
+        assert by_label(app.number_input, "Number of requests").value == MEASURED_BATCH_SIZES[task]
+        assert not any("Selected batch" in item.value for item in app.warning)
+        assert not any("Selected input" in item.value for item in app.warning)
+        prompt.set_value(maximum).run()
+        assert any("Selected input" in item.value and "outside the measured range" in item.value
+                   for item in app.warning)
+        by_label(app.number_input, "Number of requests").set_value(1)
+        submit(app)
+        assert_healthy(app)
+        metadata = app.session_state["comparison_result_v3"][-1]
+        assert metadata["prompt_tokens_per_request"] == maximum
+        assert metadata["measured_prompt_min"] == low
+        assert metadata["measured_prompt_max"] == high
+        assert metadata["prompt_outside_measured_range"] is True
+        assert metadata["batch_size_differs_from_measurement"] is True
+        assert any("Submitted batch" in item.value for item in app.warning)
+        assert any("Submitted input" in item.value for item in app.warning)
+        app.number_input(key=f"estimated_prompt_{task}").set_value(default).run()
+        assert not any("Selected input" in item.value for item in app.warning)
+        assert any("Submitted input" in item.value for item in app.warning)
+    select_source(app, "pc-2")
+    assert not any(widget.label == "How would you like to define the job?" for widget in app.radio)
+    assert len(app.selectbox(key="sim_job_pc-2").options) == 3
+
+
+def test_estimated_in_range_submission_has_no_extrapolation_warning(app):
+    app.radio(key="profile_kind").set_value("estimated").run()
+    app.selectbox(key="estimated_task").set_value("synth").run()
+    app.number_input(key="estimated_prompt_synth").set_value(74).run()
+    by_label(app.number_input, "Number of requests").set_value(1)
+    submit(app)
+    assert_healthy(app)
+    metadata = app.session_state["comparison_result_v3"][-1]
+    assert metadata["prompt_tokens_per_request"] == 74
+    assert metadata["prompt_outside_measured_range"] is False
+    assert not any("outside the measured range" in item.value for item in app.warning)
+
+
+def test_estimated_controls_survive_prompt_edit_without_running(app):
+    app.radio(key="profile_kind").set_value("estimated").run()
+    by_label(app.number_input, "Number of requests").set_value(7).run()
+    by_label(app.number_input, "Arrival hour (local)").set_value(9).run()
+    app.number_input(key="estimated_prompt_summarize").set_value(1201).run()
+    assert_healthy(app)
+    assert by_label(app.number_input, "Number of requests").value == 7
+    assert by_label(app.number_input, "Arrival hour (local)").value == 9
+    assert "comparison_result_v3" not in app.session_state
+    submit(app)
+    assert_healthy(app)
+    saved = app.session_state["comparison_result_v3"][-1]
+    assert saved["request_count"] == 7
+    assert saved["batch_size_differs_from_measurement"] is True
+    assert saved["arrival_hour"] == 9
+    assert saved["prompt_tokens_per_request"] == 1201
+    app.number_input(key="estimated_prompt_summarize").set_value(600).run()
+    assert_healthy(app)
+    assert app.session_state["comparison_result_v3"][-1]["run_id"] == saved["run_id"]
+    assert app.session_state["comparison_result_v3"][-1]["prompt_tokens_per_request"] == 1201
+    by_label(app.number_input, "Number of requests").set_value(120).run()
+    assert_healthy(app)
+    assert not any("Selected batch" in item.value for item in app.warning)
+    assert any("Submitted batch" in item.value for item in app.warning)
+    assert app.session_state["comparison_result_v3"][-1]["request_count"] == 7
+
+
+@pytest.mark.parametrize("prompt,outside", [(74, False), (88, True)])
+@pytest.mark.parametrize("count,different", [(32, False), (1, True)])
+def test_calibration_in_download_payloads(app, monkeypatch, prompt, outside, count, different):
+    import io
+    import json
+    import streamlit as st
+    from calibration import CALIBRATION_FIELDS
+
+    payloads = {}
+    original = st.download_button
+
+    def capture(label, data, *args, **kwargs):
+        payloads[kwargs.get("key")] = data
+        return original(label, data, *args, **kwargs)
+
+    monkeypatch.setattr(st, "download_button", capture)
+    app.radio(key="profile_kind").set_value("estimated").run()
+    app.selectbox(key="estimated_task").set_value("synth").run()
+    app.number_input(key="estimated_prompt_synth").set_value(prompt).run()
+    by_label(app.number_input, "Number of requests").set_value(count).run()
+    assert any("Selected batch" in item.value for item in app.warning) is different
+    submit(app)
+    assert_healthy(app)
+    metadata = app.session_state["comparison_result_v3"][-1]
+    assert metadata["prompt_outside_measured_range"] is outside
+    assert metadata["prompt_tokens_per_request"] == prompt
+    assert metadata["request_count"] == count
+    assert metadata["measured_batch_size"] == 32
+    assert metadata["batch_size_differs_from_measurement"] is different
+    assert any("Submitted batch" in item.value for item in app.warning) is different
+    fields = (*CALIBRATION_FIELDS, "run_id", "prompt_tokens_per_request", "request_count")
+    params = json.loads(payloads["params_json"])
+    for key in fields:
+        assert params[key] == metadata[key]
+    for name in ("estimated_profile_csv", "days_csv", "summary_csv"):
+        frame = pd.read_csv(io.BytesIO(payloads[name]))
+        assert len(frame) > 0
+        for key in fields:
+            assert frame[key].eq(metadata[key]).all(), (name, key)
+
+
+def test_invalid_estimated_date_clears_results(app):
+    app.radio(key="profile_kind").set_value("estimated").run()
+    submit(app)
+    assert_healthy(app)
+    first = by_label(app.date_input, "First arrival date").value
+    by_label(app.date_input, "Last arrival date").set_value(first - timedelta(days=1))
+    submit(app)
+    assert not app.exception
+    assert any("Start date must not be after end date" in item.value for item in app.error)
+    assert "comparison_result_v3" not in app.session_state
