@@ -52,6 +52,18 @@ def test_run_validation_is_document_grouped():
             assert sorted(tested) == sorted(held["rows"])
 
 
+def test_validation_reports_mape():
+    report = json.loads((PROFILER / "co2re_job_validation.json").read_text(encoding="utf-8"))
+    for task in report["validation"].values():
+        for metrics in task["documents"].values():
+            for name in ("mean_output", "linear_output", "actual_output", "constant_duration"):
+                assert metrics[f"{name}_mape_pct"] >= 0
+        for metrics in task["runs"].values():
+            assert metrics["run_doc_grouped_mape_pct"] >= 0
+            assert metrics["run_doc_grouped_energy_mape_pct"] >= 0
+            assert metrics["wall_energy_mape_pct"] >= abs(metrics["wall_energy_mean_bias_pct"])
+
+
 def test_prediction_csv_loads_with_both_simulation_energy_bases(tmp_path):
     output = tmp_path / "profile.csv"
     subprocess.run(

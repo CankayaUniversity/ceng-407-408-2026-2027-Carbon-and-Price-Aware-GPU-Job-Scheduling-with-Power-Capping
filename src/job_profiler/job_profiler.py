@@ -229,9 +229,15 @@ def validate_documents(task, settings, all_rows, cap, fold_fits):
                     errors[clock][f"{name}_output_mae_tokens"].append(abs(value - output))
                     predicted_seconds = duration(read, write, prompt, value)
                     errors[clock][f"{name}_output_mae_s"].append(abs(predicted_seconds - actual))
+                    if actual > 0:
+                        errors[clock][f"{name}_output_mape_pct"].append(100 * abs(predicted_seconds - actual) / actual)
                     batch_predictions[name] += predicted_seconds
-                errors[clock]["actual_output_mae_s"].append(abs(duration(read, write, prompt, output) - actual))
+                exact = duration(read, write, prompt, output)
+                errors[clock]["actual_output_mae_s"].append(abs(exact - actual))
                 errors[clock]["constant_duration_mae_s"].append(abs(baseline - actual))
+                if actual > 0:
+                    errors[clock]["actual_output_mape_pct"].append(100 * abs(exact - actual) / actual)
+                    errors[clock]["constant_duration_mape_pct"].append(100 * abs(baseline - actual) / actual)
             if batch_actual:
                 for name, seconds in batch_predictions.items():
                     batch_errors[clock][name].append(100 * (seconds / batch_actual - 1))
@@ -256,6 +262,7 @@ def run_doc_splits(held, runs):
 
 def validate_runs(task, runs, cap, repeat_fits, repeat_fold_fits, method, measurements):
     errors, grouped_errors, energy_bias = [], [], []
+    grouped_pct, grouped_energy_pct = [], []
     for held in runs:
         others = [run for run in runs if run is not held and run["overhead"] is not None]
         if not others or held["wall"] is None:
@@ -278,16 +285,23 @@ def validate_runs(task, runs, cap, repeat_fits, repeat_fold_fits, method, measur
             grouped += sum(duration(read, write, row[1], bounded_output(fit, row[1], cap)) + overhead
                            for row in test_rows)
         grouped_errors.append(abs(grouped - held["wall"]))
+        if held["wall"] > 0:
+            grouped_pct.append(100 * abs(grouped - held["wall"]) / held["wall"])
         other_power = [measurements[run["run_id"]][0] for run in others if run["run_id"] in measurements]
         if other_power and held["run_id"] in measurements:
             watts, _, seconds = measurements[held["run_id"]]
             if watts > 0:
                 energy_bias.append(100 * (mean(other_power) * predicted / (watts * seconds) - 1))
+                if seconds > 0:
+                    grouped_energy_pct.append(100 * abs(mean(other_power) * grouped / (watts * seconds) - 1))
     return {"n": len(errors), "mae_s": mean(errors) if errors else None,
             "wall_energy_n": len(energy_bias),
             "wall_energy_mean_bias_pct": mean(energy_bias) if energy_bias else None,
+            "wall_energy_mape_pct": mean(map(abs, energy_bias)) if energy_bias else None,
             "run_doc_grouped_n": len(grouped_errors),
-            "run_doc_grouped_mae_s": mean(grouped_errors) if grouped_errors else None}
+            "run_doc_grouped_mae_s": mean(grouped_errors) if grouped_errors else None,
+            "run_doc_grouped_mape_pct": mean(grouped_pct) if grouped_pct else None,
+            "run_doc_grouped_energy_mape_pct": mean(grouped_energy_pct) if grouped_energy_pct else None}
 
 
 def raw_power(path):
