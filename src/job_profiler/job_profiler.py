@@ -240,8 +240,22 @@ def validate_documents(task, settings, all_rows, cap, fold_fits):
     return metrics, batch_errors
 
 
-def validate_runs(task, runs, cap, repeat_fits, method, measurements):
-    errors, energy_bias = [], []
+def split_train_rows(runs, repeat, part):
+    """Rows a held-out (repeat, fold) prediction may train on: other usable repeats, other documents."""
+    return [row for run in runs if run["repeat"] != repeat and run["overhead"] is not None
+            for row in run["rows"] if fold(row[0]) != part]
+
+
+def run_doc_splits(held, runs):
+    """Test on the held repeat's fold documents; train on split_train_rows."""
+    for part in range(5):
+        test = [row for row in held["rows"] if fold(row[0]) == part]
+        if test:
+            yield part, split_train_rows(runs, held["repeat"], part), test
+
+
+def validate_runs(task, runs, cap, repeat_fits, repeat_fold_fits, method, measurements):
+    errors, grouped_errors, energy_bias = [], [], []
     for held in runs:
         others = [run for run in runs if run is not held and run["overhead"] is not None]
         if not others or held["wall"] is None:
@@ -254,6 +268,16 @@ def validate_runs(task, runs, cap, repeat_fits, method, measurements):
         predicted = sum(duration(read, write, row[1], bounded_output(fit, row[1], cap)) + overhead
                         for row in held["rows"])
         errors.append(abs(predicted - held["wall"]))
+        # Same held-out run, but each document is predicted by fits that never saw it.
+        # The per-request overhead is a run-level scalar and stays pooled over the other repeats.
+        grouped = 0.0
+        for part, train_rows, test_rows in run_doc_splits(held, runs):
+            read, write = repeat_fold_fits[held["repeat"], part][task]
+            average, linear = output_fit(train_rows)
+            fit = linear if method == "linear" else average
+            grouped += sum(duration(read, write, row[1], bounded_output(fit, row[1], cap)) + overhead
+                           for row in test_rows)
+        grouped_errors.append(abs(grouped - held["wall"]))
         other_power = [measurements[run["run_id"]][0] for run in others if run["run_id"] in measurements]
         if other_power and held["run_id"] in measurements:
             watts, _, seconds = measurements[held["run_id"]]
@@ -261,7 +285,9 @@ def validate_runs(task, runs, cap, repeat_fits, method, measurements):
                 energy_bias.append(100 * (mean(other_power) * predicted / (watts * seconds) - 1))
     return {"n": len(errors), "mae_s": mean(errors) if errors else None,
             "wall_energy_n": len(energy_bias),
-            "wall_energy_mean_bias_pct": mean(energy_bias) if energy_bias else None}
+            "wall_energy_mean_bias_pct": mean(energy_bias) if energy_bias else None,
+            "run_doc_grouped_n": len(grouped_errors),
+            "run_doc_grouped_mae_s": mean(grouped_errors) if grouped_errors else None}
 
 
 def raw_power(path):
@@ -289,7 +315,7 @@ def raw_power(path):
 def train(source, meter_dir, proxy_path):
     groups, audit, caps = read_request_csv(source) if source.is_dir() else read_archive(source)
     pooled = {clock: {task: groups[task, clock] for task in caps} for clock in CLOCKS}
-    clock_fits, fold_fits, repeat_fits = {}, {}, {}
+    clock_fits, fold_fits, repeat_fits, repeat_fold_fits = {}, {}, {}, {}
     for clock, by_task in pooled.items():
         clock_fits[clock] = shared_fits({task: [row for run in runs for row in run["rows"]]
                                          for task, runs in by_task.items()})
@@ -303,6 +329,11 @@ def train(source, meter_dir, proxy_path):
                 task: [row for run in runs if run["repeat"] != repeat for row in run["rows"]]
                 for task, runs in by_task.items()
             }) for repeat in (1, 2, 3)
+        }
+        repeat_fold_fits[clock] = {
+            (repeat, part): shared_fits({
+                task: split_train_rows(runs, repeat, part) for task, runs in by_task.items()
+            }) for repeat in (1, 2, 3) for part in range(5)
         }
     proxy = {}
     if proxy_path:
@@ -365,7 +396,8 @@ def train(source, meter_dir, proxy_path):
                               power_kind="llama_bench_proxy",
                               power_sources=[f"{proxy_path.name}:llm_qwen35_9b_27req:{key}"])
             task_model["settings"][clock] = config
-            report["validation"][task]["runs"][clock] = validate_runs(task, runs, cap, repeat_fits[clock], method, measurements)
+            report["validation"][task]["runs"][clock] = validate_runs(task, runs, cap, repeat_fits[clock],
+                                                                       repeat_fold_fits[clock], method, measurements)
             report["validation"][task]["energy"][clock] = {
                 "matched_runs": sources, "expected_runs": 3, "power_kind": config["power_kind"],
                 "overhead_runs": len(overheads), "overhead_s": config["overhead_s"]}

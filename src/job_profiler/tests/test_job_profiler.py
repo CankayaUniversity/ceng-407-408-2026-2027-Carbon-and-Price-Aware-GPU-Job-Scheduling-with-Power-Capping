@@ -6,7 +6,7 @@ import sys
 import pandas as pd
 import pytest
 
-from src.job_profiler.job_profiler import REPO, SHELLY, train
+from src.job_profiler.job_profiler import REPO, SHELLY, read_request_csv, run_doc_splits, train
 from src.simulation.model import load_profile
 
 
@@ -35,6 +35,21 @@ def test_training_reproduces_committed_artifacts():
     assert_artifact_matches(model, json.loads(MODEL.read_text(encoding="utf-8")))
     report_path = PROFILER / "co2re_job_validation.json"
     assert_artifact_matches(report, json.loads(report_path.read_text(encoding="utf-8")))
+
+
+def test_run_validation_is_document_grouped():
+    groups, _, _ = read_request_csv(SHELLY / "data/raw/requests")
+    for runs in groups.values():
+        for held in runs:
+            held_rows = {id(row) for row in held["rows"]}
+            tested = []
+            # run_doc_splits and the timing fits share split_train_rows, so this covers both.
+            for _, train_rows, test_rows in run_doc_splits(held, runs):
+                assert train_rows and test_rows
+                assert not any(id(row) in held_rows for row in train_rows)
+                assert not {row[0] for row in train_rows} & {row[0] for row in test_rows}
+                tested += test_rows
+            assert sorted(tested) == sorted(held["rows"])
 
 
 def test_prediction_csv_loads_with_both_simulation_energy_bases(tmp_path):
