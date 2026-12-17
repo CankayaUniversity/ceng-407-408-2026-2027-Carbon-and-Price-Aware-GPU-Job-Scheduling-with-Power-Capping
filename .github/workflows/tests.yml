@@ -50,3 +50,6 @@ jobs:
 
       - name: Test shelly-plug-test
         run: cd test/shelly-plug-test && python -m pytest -q
+
+      - name: Test job benchmark
+        run: cd src/job_benchmark && python -m pytest -q
