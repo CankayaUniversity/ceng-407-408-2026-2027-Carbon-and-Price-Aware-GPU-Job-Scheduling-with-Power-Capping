@@ -12,6 +12,7 @@ COMPONENTS = {
     "panel": "Panel",
     "simulation": "Simulation",
     "job-profiler": "Job Profiler",
+    "job-benchmark": "Job Benchmark",
     "measurement": "Measurement",
 }
 

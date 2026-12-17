@@ -19,6 +19,7 @@ The test suites run on Ubuntu and Windows:
 - Panel
 - Simulation
 - Job profiler
+- Job benchmark
 - Shelly measurement tools
 
 A failed component does not prevent the remaining component
@@ -42,6 +43,7 @@ it selects the working directory, coverage source, report paths and floor.
     python .github/scripts/run_component_tests.py panel
     python .github/scripts/run_component_tests.py simulation
     python .github/scripts/run_component_tests.py job-profiler
+    python .github/scripts/run_component_tests.py job-benchmark
     python .github/scripts/run_component_tests.py measurement
 
 Run the CI helper tests and lint check locally:

@@ -24,6 +24,7 @@ COMPONENTS = {
     "panel": Component("src/panel", ".", 80),
     "simulation": Component("src/simulation", ".", 60),
     "job-profiler": Component(".", "src/job_profiler", 60, ("src/job_profiler/tests",)),
+    "job-benchmark": Component("src/job_benchmark", ".", 80),
     "measurement": Component("test/shelly-plug-test", "scripts", 30),
 }
 

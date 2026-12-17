@@ -20,6 +20,7 @@ class ComponentRunnerTests(unittest.TestCase):
             "panel": ("src/panel", ".", 80, ()),
             "simulation": ("src/simulation", ".", 60, ()),
             "job-profiler": (".", "src/job_profiler", 60, ("src/job_profiler/tests",)),
+            "job-benchmark": ("src/job_benchmark", ".", 80, ()),
             "measurement": ("test/shelly-plug-test", "scripts", 30, ()),
         }
         self.assertEqual(set(runner.COMPONENTS), set(expected))

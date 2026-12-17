@@ -112,6 +112,12 @@ Limits of the replay:
 cd src/job_benchmark; python -m pytest -q
 ```
 
+With the coverage policy used in CI (from the repository root):
+
+```powershell
+python .github/scripts/run_component_tests.py job-benchmark
+```
+
 Unit tests of the estimator and the speed ratios, a replay on a small synthetic log, a short
 leave-one-task-out replay on the measured runs, and the command against a fake llama-server (no GPU
 needed).

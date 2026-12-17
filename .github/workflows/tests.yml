@@ -71,6 +71,10 @@ jobs:
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: python .github/scripts/run_component_tests.py job-profiler
 
+      - name: Test job benchmark
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python .github/scripts/run_component_tests.py job-benchmark
+
       - name: Test shelly-plug-test
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: python .github/scripts/run_component_tests.py measurement
