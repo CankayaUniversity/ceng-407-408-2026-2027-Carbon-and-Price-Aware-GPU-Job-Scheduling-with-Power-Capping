@@ -23,11 +23,12 @@ import pandas as pd
 import requests
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(REPO / "test" / "shelly-plug-test" / "scripts"))
 from estimate import estimate_job  # noqa: E402
-from transfer import JOB_PROFILE, PROFILE_MODEL, estimate_all_settings, load_hardware, run_to_run_sd  # noqa: E402
+from transfer import (JOB_PROFILE, PROFILE_MODEL, estimate_all_settings, job_profiler,  # noqa: E402
+                      load_hardware, run_to_run_sd)
+
+sys.path.insert(0, str(job_profiler.SHELLY / "scripts"))
 from run_tasks import (MAX_TOKENS, REQUEST_DEFAULTS, load_labels, messages_for, read_jsonl,  # noqa: E402
                        request_completion, wait_for_server)
 

@@ -18,15 +18,17 @@ will be a different run than the benchmark.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 
-from estimate import estimate_job
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "job_profiler"))
+import job_profiler  # noqa: E402
+from estimate import estimate_job  # noqa: E402
 
-REPO = Path(__file__).resolve().parents[2]
-PROFILE_MODEL = REPO / "src" / "job_profiler" / "co2re_job_model.json"
-JOB_PROFILE = REPO / "test" / "shelly-plug-test" / "results" / "job_profile.csv"
+PROFILE_MODEL = job_profiler.REPO / "src" / "job_profiler" / "co2re_job_model.json"
+JOB_PROFILE = job_profiler.SHELLY / "results" / "job_profile.csv"
 
 
 def load_hardware(path: Path = PROFILE_MODEL, exclude=()) -> dict:
@@ -50,8 +52,8 @@ def run_to_run_sd(tasks, path: Path = JOB_PROFILE) -> float:
 
 
 def _part(coefficients, tokens):
-    intercept, slope = coefficients
-    return np.maximum(0.0, intercept + slope * np.asarray(tokens, dtype=float)).sum()
+    """Total time of one part over the requests, with the job profiler's per-request estimate."""
+    return float(sum(job_profiler.estimate(coefficients, float(token)) for token in tokens))
 
 
 def _ratio(numerator: float, denominator: float):
@@ -89,13 +91,16 @@ def speed_ratios(hardware: dict, job_prompt_tokens, from_setting: str) -> dict:
 
 def estimate_all_settings(sample, job_prompt_tokens, from_setting: str, hardware: dict,
                           run_to_run: float = 0.0, method: str = "tokens", confidence: float = 0.9,
-                          ratio_prompt_tokens=None) -> list[dict]:
+                          ratio_prompt_tokens=None, ratios=None) -> list[dict]:
     """One estimate per GPU setting of the profile, from a sample measured at `from_setting`.
 
     `run_to_run` is the relative standard deviation between repeated runs (see run_to_run_sd).
     The speed ratios are evaluated at `ratio_prompt_tokens` (default: the job's prompt tokens); when
-    the job's counts are unknown, pass the sample's, a random sample of the same distribution."""
-    ratio_tokens = job_prompt_tokens if ratio_prompt_tokens is None else ratio_prompt_tokens
+    the job's counts are unknown, pass the sample's, a random sample of the same distribution.
+    `ratios` (from speed_ratios) can be passed to reuse them for several samples of one job."""
+    if ratios is None:
+        ratio_tokens = job_prompt_tokens if ratio_prompt_tokens is None else ratio_prompt_tokens
+        ratios = speed_ratios(hardware, ratio_tokens, from_setting)
     n = len(job_prompt_tokens)
     # The job's prompt and output parts at the benchmark setting, for the spread of the ratios.
     prompt_part = estimate_job(sample, job_prompt_tokens, method=method).get("prompt_part_s")
@@ -103,7 +108,7 @@ def estimate_all_settings(sample, job_prompt_tokens, from_setting: str, hardware
     if prompt_part is None:
         prompt_part = n * float(sample.prompt_s.mean())
     rows = []
-    for setting, (prompt_scales, output_scales) in speed_ratios(hardware, ratio_tokens, from_setting).items():
+    for setting, (prompt_scales, output_scales) in ratios.items():
         prompt_spread = np.std(prompt_scales, ddof=1) * prompt_part if len(prompt_scales) > 1 else 0.0
         output_spread = np.std(output_scales, ddof=1) * output_part if len(output_scales) > 1 else 0.0
         spread = float(np.hypot(prompt_spread, output_spread))

@@ -27,9 +27,9 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "job_profiler"))
 import job_profiler  # noqa: E402
 from estimate import estimate_job  # noqa: E402
-from transfer import _part, estimate_all_settings, run_to_run_sd  # noqa: E402
+from transfer import _part, estimate_all_settings, run_to_run_sd, speed_ratios  # noqa: E402
 
-REQUEST_DIR = HERE.parents[1] / "test" / "shelly-plug-test" / "data" / "raw" / "requests"
+REQUEST_DIR = job_profiler.SHELLY / "data" / "raw" / "requests"
 OUT_FILE = HERE / "results" / "transfer_accuracy.csv"
 
 
@@ -63,6 +63,9 @@ def replay(groups, tasks, k: int, draws: int, seed: int) -> pd.DataFrame:
                 rows = np.array([row[1:] for row in run["rows"]], dtype=float)  # prompt, output, prompt_s, output_s
                 prompt_all = rows[:, 0]
                 targets = {s: complete_runs(groups, new_task, s).get(repeat) for s in job_profiler.CLOCKS}
+                ratios = speed_ratios(hardware, prompt_all, measured_at)  # depends on the job, not the sample
+                prompt_parts = {s: np.mean([_part(hardware[t][s][0], prompt_all) for t in hardware])
+                                for s in job_profiler.CLOCKS}
                 for _ in range(draws):
                     pick = rows[rng.choice(len(rows), size=k, replace=False)]
                     sample = pd.DataFrame({"prompt_tokens": pick[:, 0], "output_tokens": pick[:, 1],
@@ -70,14 +73,14 @@ def replay(groups, tasks, k: int, draws: int, seed: int) -> pd.DataFrame:
                                            "wall_s": pick[:, 2] + pick[:, 3] + run["overhead"]})
                     same = estimate_job(sample, prompt_all)
                     mean_output = float(sample.output_tokens.mean())
-                    for estimate in estimate_all_settings(sample, prompt_all, measured_at, hardware, run_to_run):
+                    for estimate in estimate_all_settings(sample, prompt_all, measured_at, hardware, run_to_run,
+                                                          ratios=ratios):
                         target = targets[estimate["setting"]]
                         if target is None:
                             continue
                         setting = estimate["setting"]
-                        profile_only = np.mean([
-                            _part(hardware[t][setting][0], prompt_all)
-                            + len(prompt_all) * (_part(hardware[t][setting][1], [mean_output]) + overhead[t][setting])
+                        profile_only = prompt_parts[setting] + np.mean([
+                            len(prompt_all) * (_part(hardware[t][setting][1], [mean_output]) + overhead[t][setting])
                             for t in hardware])
                         for method, value, low, high in (
                                 ("transfer", estimate["duration_s"], estimate["low_s"], estimate["high_s"]),

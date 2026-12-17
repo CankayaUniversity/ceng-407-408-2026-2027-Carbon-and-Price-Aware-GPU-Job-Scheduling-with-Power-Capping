@@ -79,17 +79,19 @@ def test_invalid_input_is_rejected(change):
                      confidence=arguments["confidence"])
 
 
-def test_replay_of_logged_runs(tmp_path):
-    runs = pd.DataFrame({"task": ["summarize"], "run_id": ["r1"], "clock_mhz": ["900"], "role": ["measured"],
-                         "n_items": [30], "n_failed": [0], "wall_clock_seconds": [30 * 1.5]})
-    requests = pd.DataFrame({"task": "summarize", "run_id": "r1", "request_index": range(30),
-                             "prompt_tokens": 500, "completion_tokens": 100,
-                             "prompt_ms": 500.0, "predicted_ms": 900.0})
-    runs.to_csv(tmp_path / "llm_request_runs.csv", index=False)
-    requests.to_csv(tmp_path / "llm_requests.csv", index=False)
-    loaded = evaluate_sampling.load_runs(tmp_path)
-    assert loaded[0]["overhead_s"] == pytest.approx(0.1)
-    table = evaluate_sampling.summarize(evaluate_sampling.replay(loaded, [5, 10], draws=5, seed=0))
+def test_load_runs_reads_every_complete_measured_run():
+    runs = evaluate_sampling.load_runs()
+    assert len(runs) == 54 and len({run["run_id"] for run in runs}) == 54
+    for run in runs:
+        server_s = run["prompt_s"].sum() + run["output_s"].sum()
+        assert run["overhead_s"] == pytest.approx((run["wall_s"] - server_s) / len(run["prompt_tokens"]))
+
+
+def test_replay_of_identical_requests_has_no_error():
+    run = {"task": "summarize", "clock": "900", "run_id": "r1", "prompt_tokens": np.full(30, 500.0),
+           "output_tokens": np.full(30, 100.0), "prompt_s": np.full(30, 0.5), "output_s": np.full(30, 0.9),
+           "overhead_s": 0.1, "wall_s": 30 * 1.5}
+    table = evaluate_sampling.summarize(evaluate_sampling.replay([run], [5, 10], draws=5, seed=0))
     assert (table.median_abs_error_pct < 1e-9).all() and (table.interval_coverage_pct == 100).all()
 
 

@@ -15,33 +15,33 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "job_profiler"))
+import job_profiler  # noqa: E402
 from estimate import estimate_job  # noqa: E402
 
-REPO = Path(__file__).resolve().parents[2]
-REQUEST_DIR = REPO / "test" / "shelly-plug-test" / "data" / "raw" / "requests"
-OUT_FILE = REPO / "src" / "job_benchmark" / "results" / "sampling_accuracy.csv"
+REQUEST_DIR = job_profiler.SHELLY / "data" / "raw" / "requests"
+OUT_FILE = HERE / "results" / "sampling_accuracy.csv"
 
 
 def load_runs(request_dir: Path = REQUEST_DIR) -> list[dict]:
-    """One dict per measured run: per-request arrays and the run's measured wall time."""
-    runs = pd.read_csv(request_dir / "llm_request_runs.csv")
-    requests = pd.read_csv(request_dir / "llm_requests.csv")
-    runs = runs[(runs.role == "measured") & (runs.n_failed == 0)]
+    """One dict per complete measured run (read with the job profiler's reader), in the run table's order."""
+    groups, _, _ = job_profiler.read_request_csv(request_dir)
+    runs = {run["run_id"]: (task, clock, run) for (task, clock), group in groups.items()
+            for run in group if run["wall"] is not None}  # incomplete runs have no wall time
+    # Keep the order of llm_request_runs.csv, so the random samples do not depend on the reader.
+    order = pd.read_csv(request_dir / "llm_request_runs.csv", usecols=["run_id"]).run_id
     out = []
-    for run in runs.itertuples():
-        rows = requests[requests.run_id == run.run_id].sort_values("request_index")
-        if len(rows) != run.n_items:
+    for run_id in order:
+        if run_id not in runs:
             continue
-        server_s = (rows.prompt_ms.to_numpy() + rows.predicted_ms.to_numpy()) / 1000
-        out.append({
-            "task": run.task, "clock": str(run.clock_mhz), "run_id": run.run_id,
-            "prompt_tokens": rows.prompt_tokens.to_numpy(float),
-            "output_tokens": rows.completion_tokens.to_numpy(float),
-            "prompt_s": rows.prompt_ms.to_numpy() / 1000, "output_s": rows.predicted_ms.to_numpy() / 1000,
-            "overhead_s": (run.wall_clock_seconds - server_s.sum()) / run.n_items,
-            "wall_s": run.wall_clock_seconds,
-        })
+        task, clock, run = runs.pop(run_id)
+        rows = np.array([row[1:] for row in run["rows"]], dtype=float)  # prompt, output, prompt_s, output_s
+        out.append({"task": task, "clock": clock, "run_id": run_id,
+                    "prompt_tokens": rows[:, 0], "output_tokens": rows[:, 1],
+                    "prompt_s": rows[:, 2], "output_s": rows[:, 3],
+                    "overhead_s": run["overhead"], "wall_s": run["wall"]})
     return out
 
 
