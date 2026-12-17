@@ -47,68 +47,33 @@ jobs:
         id: dependencies
         run: python -m pip check
 
-      - name: Test report summary helper
+      - name: Test CI helpers
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: python -m unittest discover -s .github/scripts/tests -v
 
+      - name: Lint Python for critical errors
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python -m ruff check --config .github/ruff.toml src test .github/scripts
+
       - name: Test data pipeline
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        working-directory: src/data_pipeline
-        run: >-
-          python -m pytest -q
-          --cov=.
-          --cov-config=../../.coveragerc
-          --cov-report=term-missing
-          --cov-report=html:../../test-reports/data-pipeline/html
-          --cov-report=xml:../../test-reports/data-pipeline/coverage.xml
-          --junitxml=../../test-reports/data-pipeline/junit.xml
+        run: python .github/scripts/run_component_tests.py data-pipeline
 
       - name: Test panel
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        working-directory: src/panel
-        run: >-
-          python -m pytest -q
-          --cov=.
-          --cov-config=../../.coveragerc
-          --cov-report=term-missing
-          --cov-report=html:../../test-reports/panel/html
-          --cov-report=xml:../../test-reports/panel/coverage.xml
-          --junitxml=../../test-reports/panel/junit.xml
+        run: python .github/scripts/run_component_tests.py panel
 
       - name: Test simulation
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        working-directory: src/simulation
-        run: >-
-          python -m pytest -q
-          --cov=.
-          --cov-config=../../.coveragerc
-          --cov-report=term-missing
-          --cov-report=html:../../test-reports/simulation/html
-          --cov-report=xml:../../test-reports/simulation/coverage.xml
-          --junitxml=../../test-reports/simulation/junit.xml
+        run: python .github/scripts/run_component_tests.py simulation
 
       - name: Test job profiler
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: >-
-          python -m pytest -q src/job_profiler/tests
-          --cov=src/job_profiler
-          --cov-config=.coveragerc
-          --cov-report=term-missing
-          --cov-report=html:test-reports/job-profiler/html
-          --cov-report=xml:test-reports/job-profiler/coverage.xml
-          --junitxml=test-reports/job-profiler/junit.xml
+        run: python .github/scripts/run_component_tests.py job-profiler
 
       - name: Test shelly-plug-test
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        working-directory: test/shelly-plug-test
-        run: >-
-          python -m pytest -q
-          --cov=scripts
-          --cov-config=../../.coveragerc
-          --cov-report=term-missing
-          --cov-report=html:../../test-reports/measurement/html
-          --cov-report=xml:../../test-reports/measurement/coverage.xml
-          --junitxml=../../test-reports/measurement/junit.xml
+        run: python .github/scripts/run_component_tests.py measurement
 
       - name: Publish test summary
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
