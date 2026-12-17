@@ -167,12 +167,14 @@ def read_request_csv(directory):
 
 
 def shared_fits(rows_by_task):
-    """Fit per-clock token slopes with a separate intercept for each task."""
+    """Fit per-clock token slopes with a separate intercept for each task; tasks without rows are left out."""
     by_task = {}
     for token_index, seconds_index in ((1, 3), (2, 4)):
         means = {}
         covariance = variance = 0.0
         for task, rows in rows_by_task.items():
+            if not rows:
+                continue
             x_bar = mean(row[token_index] for row in rows)
             y_bar = mean(row[seconds_index] for row in rows)
             means[task] = x_bar, y_bar
@@ -277,22 +279,26 @@ def validate_runs(task, runs, cap, repeat_fits, repeat_fold_fits, method, measur
         errors.append(abs(predicted - held["wall"]))
         # Same held-out run, but each document is predicted by fits that never saw it.
         # The per-request overhead is a run-level scalar and stays pooled over the other repeats.
-        grouped = 0.0
-        for part, train_rows, test_rows in run_doc_splits(held, runs):
-            read, write = repeat_fold_fits[held["repeat"], part][task]
-            average, linear = output_fit(train_rows)
-            fit = linear if method == "linear" else average
-            grouped += sum(duration(read, write, row[1], bounded_output(fit, row[1], cap)) + overhead
-                           for row in test_rows)
-        grouped_errors.append(abs(grouped - held["wall"]))
-        if held["wall"] > 0:
-            grouped_pct.append(100 * abs(grouped - held["wall"]) / held["wall"])
+        # A split with no training rows leaves the run without a grouped prediction.
+        splits = list(run_doc_splits(held, runs))
+        grouped = None
+        if all(train_rows for _, train_rows, _ in splits):
+            grouped = 0.0
+            for part, train_rows, test_rows in splits:
+                read, write = repeat_fold_fits[held["repeat"], part][task]
+                average, linear = output_fit(train_rows)
+                fit = linear if method == "linear" else average
+                grouped += sum(duration(read, write, row[1], bounded_output(fit, row[1], cap)) + overhead
+                               for row in test_rows)
+            grouped_errors.append(abs(grouped - held["wall"]))
+            if held["wall"] > 0:
+                grouped_pct.append(100 * abs(grouped - held["wall"]) / held["wall"])
         other_power = [measurements[run["run_id"]][0] for run in others if run["run_id"] in measurements]
         if other_power and held["run_id"] in measurements:
             watts, _, seconds = measurements[held["run_id"]]
             if watts > 0:
                 energy_bias.append(100 * (mean(other_power) * predicted / (watts * seconds) - 1))
-                if seconds > 0:
+                if seconds > 0 and grouped is not None:
                     grouped_energy_pct.append(100 * abs(mean(other_power) * grouped / (watts * seconds) - 1))
     return {"n": len(errors), "mae_s": mean(errors) if errors else None,
             "wall_energy_n": len(energy_bias),
@@ -328,7 +334,8 @@ def raw_power(path):
 
 def train(source, meter_dir, proxy_path):
     groups, audit, caps = read_request_csv(source) if source.is_dir() else read_archive(source)
-    pooled = {clock: {task: groups[task, clock] for task in caps} for clock in CLOCKS}
+    # A task with no measured runs at a clock has no settings there.
+    pooled = {clock: {task: groups[task, clock] for task in caps if groups[task, clock]} for clock in CLOCKS}
     clock_fits, fold_fits, repeat_fits, repeat_fold_fits = {}, {}, {}, {}
     for clock, by_task in pooled.items():
         clock_fits[clock] = shared_fits({task: [row for run in runs for row in run["rows"]]
@@ -363,7 +370,7 @@ def train(source, meter_dir, proxy_path):
     model = {"version": 1, "gpu": "RTX 4060 Laptop", "context_tokens": CONTEXT, "tasks": {}}
     report = {"audit": audit, "validation": {}}
     for task, cap in caps.items():
-        settings = {clock: groups[task, clock] for clock in CLOCKS}
+        settings = {clock: pooled[clock][task] for clock in CLOCKS if task in pooled[clock]}
         all_rows = [row for runs in settings.values() for run in runs for row in run["rows"]]
         metrics, batch_errors = validate_documents(task, settings, all_rows, cap, fold_fits)
         average, linear = output_fit(all_rows)

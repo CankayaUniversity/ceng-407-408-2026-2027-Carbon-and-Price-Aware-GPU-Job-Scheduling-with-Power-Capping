@@ -52,6 +52,67 @@ def test_run_validation_is_document_grouped():
             assert sorted(tested) == sorted(held["rows"])
 
 
+def copy_without(tmp_path, name, drop):
+    """Copy a request table into tmp_path without the rows drop() selects."""
+    with (SHELLY / "data/raw/requests" / name).open(newline="", encoding="utf-8-sig") as stream:
+        reader = csv.DictReader(stream)
+        fields, rows = reader.fieldnames, list(reader)
+    with (tmp_path / name).open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(row for row in rows if not drop(row))
+
+
+def summarize_900(row, repeats=("2", "3")):
+    return (row["task"], row["role"], row["clock_mhz"]) == ("summarize", "measured", "900") and row["repeat"] in repeats
+
+
+def test_run_validation_without_usable_training_runs(tmp_path):
+    # Dropping a request from repeats 2 and 3 leaves no usable training runs for repeat 1.
+    dropped = set()
+
+    def first_request(row):
+        if summarize_900(row) and row["repeat"] not in dropped:
+            dropped.add(row["repeat"])
+            return True
+        return False
+
+    copy_without(tmp_path, "llm_request_runs.csv", lambda row: False)
+    copy_without(tmp_path, "llm_requests.csv", first_request)
+    assert dropped == {"2", "3"}
+
+    _, report = train(tmp_path, tmp_path / "no-meter", None)
+
+    metrics = report["validation"]["summarize"]["runs"]["900"]
+    assert metrics["run_doc_grouped_n"] == 0
+    for name in ("mae_s", "mape_pct", "energy_mape_pct"):
+        assert metrics[f"run_doc_grouped_{name}"] is None
+
+
+def test_run_validation_with_one_remaining_repeat(tmp_path):
+    # Missing runs for repeats 2 and 3 leave the repeat-1 fits without summarize rows.
+    for name in ("llm_request_runs.csv", "llm_requests.csv"):
+        copy_without(tmp_path, name, summarize_900)
+
+    _, report = train(tmp_path, tmp_path / "no-meter", None)
+
+    metrics = report["validation"]["summarize"]["runs"]["900"]
+    assert metrics["n"] == 0 and metrics["run_doc_grouped_n"] == 0
+    assert metrics["mae_s"] is None and metrics["run_doc_grouped_mae_s"] is None
+
+
+def test_clock_without_measured_runs_is_absent(tmp_path):
+    for name in ("llm_request_runs.csv", "llm_requests.csv"):
+        copy_without(tmp_path, name, lambda row: summarize_900(row, ("1", "2", "3")))
+
+    model, report = train(tmp_path, tmp_path / "no-meter", None)
+
+    assert "900" not in model["tasks"]["summarize"]["settings"]
+    for section in ("documents", "runs", "energy", "document_batches"):
+        assert "900" not in report["validation"]["summarize"][section]
+    assert "900" in model["tasks"]["classify"]["settings"]
+
+
 def test_validation_reports_mape():
     report = json.loads((PROFILER / "co2re_job_validation.json").read_text(encoding="utf-8"))
     for task in report["validation"].values():
