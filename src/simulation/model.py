@@ -77,16 +77,26 @@ def load_profile(job: str, energy: str = "wall", size: float = 1.0, path: Path =
     rows = table[table.job == job]
     if rows.empty:
         raise ValueError(f"Unknown job {job!r}; known jobs: {', '.join(table.job.unique())}")
-    profile = pd.DataFrame(
+    profile = profile_from_rows(rows, energy, size)
+    if FULL not in profile.index:
+        raise ValueError(f"Job {job!r} has no '{FULL}' setting")
+    return profile
+
+
+
+def profile_from_rows(rows: pd.DataFrame, energy: str, size: float = 1.0) -> pd.DataFrame:
+    """Convert profile rows in Wh to the scheduler's duration (s) and energy (kWh)."""
+    if energy not in ENERGY_COLUMNS:
+        raise ValueError(f"energy must be one of {sorted(ENERGY_COLUMNS)}")
+    if size <= 0:
+        raise ValueError("size must be positive")
+    return pd.DataFrame(
         {
             "duration_s": rows.duration_s.to_numpy() * size,
             "energy_kwh": rows[ENERGY_COLUMNS[energy]].to_numpy() / 1000.0 * size,
         },
         index=pd.Index(rows.setting.to_numpy(), name="setting"),
     )
-    if FULL not in profile.index:
-        raise ValueError(f"Job {job!r} has no '{FULL}' setting")
-    return profile
 
 
 class Signal:
