@@ -3,7 +3,8 @@
 Leave-one-task-out replay of the measured LLM task runs: each task in turn is treated as new. The
 speed ratios and the run-to-run variation come from the other two tasks only; a sample of k requests is
 drawn from the new task's run at the benchmark setting, and the estimate for every setting is
-compared with the measured run (same repeat number) at that setting. Two baselines:
+compared with the measured run (same repeat number) at that setting. Incomplete runs (missing or
+failed requests) are used for the fits but neither as a sample nor as a target. Two baselines:
 
 * no_transfer: the benchmark's estimate is used unchanged at every setting;
 * profile_only: the other tasks' fits and overheads with the new task's prompt tokens and the
@@ -41,7 +42,9 @@ def fits_without(groups, tasks, new_task):
                                          for task in known})
         for task in known:
             hardware[task][setting] = tuple(fits[task])
-            overhead[task][setting] = float(np.mean([run["overhead"] for run in groups[task, setting]]))
+            # Incomplete runs (missing or failed requests) have no wall time, hence no overhead.
+            overheads = [run["overhead"] for run in groups[task, setting] if run["overhead"] is not None]
+            overhead[task][setting] = float(np.mean(overheads)) if overheads else float("nan")
     return hardware, overhead
 
 

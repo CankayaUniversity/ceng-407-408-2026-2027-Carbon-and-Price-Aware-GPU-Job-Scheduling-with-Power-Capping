@@ -54,9 +54,17 @@ def _part(coefficients, tokens):
     return np.maximum(0.0, intercept + slope * np.asarray(tokens, dtype=float)).sum()
 
 
+def _ratio(numerator: float, denominator: float):
+    """numerator / denominator, or None when either is not positive (no usable speed information)."""
+    return numerator / denominator if numerator > 0 and denominator > 0 else None
+
+
 def speed_ratios(hardware: dict, job_prompt_tokens, from_setting: str) -> dict:
     """{setting: (prompt_scales, output_scales)}: one ratio per profile task of the time of the prompt
-    and output parts at each setting to their time at `from_setting`."""
+    and output parts at each setting to their time at `from_setting`.
+
+    A task whose fit gives no positive time or slope for a part (e.g. a zero output-token slope) is
+    left out of that part's ratios; if no task is left, a ValueError names the setting and part."""
     settings = [s for s in next(iter(hardware.values())) if all(s in task for task in hardware.values())]
     if from_setting not in settings:
         raise ValueError(f"unknown setting {from_setting!r}; the profile has {', '.join(settings)}")
@@ -65,9 +73,16 @@ def speed_ratios(hardware: dict, job_prompt_tokens, from_setting: str) -> dict:
         prompt_scales, output_scales = [], []
         for coefficients in hardware.values():
             (read, write), (read0, write0) = coefficients[setting], coefficients[from_setting]
-            base = _part(read0, job_prompt_tokens)
-            prompt_scales.append(_part(read, job_prompt_tokens) / base if base > 0 else read[1] / read0[1])
-            output_scales.append(write[1] / write0[1])
+            prompt = _ratio(_part(read, job_prompt_tokens), _part(read0, job_prompt_tokens))
+            if prompt is None:
+                prompt = _ratio(read[1], read0[1])
+            output = _ratio(write[1], write0[1])
+            prompt_scales += [prompt] if prompt is not None else []
+            output_scales += [output] if output is not None else []
+        for part, scales in (("prompt", prompt_scales), ("output", output_scales)):
+            if not scales:
+                raise ValueError(f"the profile has no positive {part} speed for setting {setting!r} "
+                                 f"or {from_setting!r}; cannot carry the benchmark there")
         ratios[setting] = prompt_scales, output_scales
     return ratios
 
@@ -89,10 +104,9 @@ def estimate_all_settings(sample, job_prompt_tokens, from_setting: str, hardware
         prompt_part = n * float(sample.prompt_s.mean())
     rows = []
     for setting, (prompt_scales, output_scales) in speed_ratios(hardware, ratio_tokens, from_setting).items():
-        spread = 0.0
-        if len(prompt_scales) > 1:
-            spread = float(np.hypot(np.std(prompt_scales, ddof=1) * prompt_part,
-                                    np.std(output_scales, ddof=1) * output_part))
+        prompt_spread = np.std(prompt_scales, ddof=1) * prompt_part if len(prompt_scales) > 1 else 0.0
+        output_spread = np.std(output_scales, ddof=1) * output_part if len(output_scales) > 1 else 0.0
+        spread = float(np.hypot(prompt_spread, output_spread))
         prompt_scale, output_scale = float(np.mean(prompt_scales)), float(np.mean(output_scales))
         point = estimate_job(sample, job_prompt_tokens, method=method,
                              prompt_scale=prompt_scale, output_scale=output_scale)["duration_s"]
