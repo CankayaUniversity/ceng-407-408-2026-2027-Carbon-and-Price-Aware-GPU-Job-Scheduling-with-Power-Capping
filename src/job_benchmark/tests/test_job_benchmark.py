@@ -1,3 +1,4 @@
+import csv
 import json
 import sys
 import threading
@@ -115,6 +116,17 @@ def test_speed_ratios_follow_the_profile():
         speed_ratios(HARDWARE, [300], "medium")
 
 
+def test_a_zero_slope_leaves_that_task_out_of_the_ratios():
+    hardware = {**HARDWARE, "b": {"fast": ([0.07, 0.001], [-0.05, 0.0]), "slow": ([0.14, 0.002], [-0.10, 0.03])}}
+    ratios = speed_ratios(hardware, [300, 500], "fast")
+    assert ratios["slow"][1] == pytest.approx([1.5])  # only task "a" has a usable output slope
+    assert len(ratios["slow"][0]) == 2
+    sample = sample_frame([300, 400, 500], [40, 60, 80])
+    assert len(estimate_all_settings(sample, [300, 400, 500] * 5, "fast", hardware)) == 2
+    with pytest.raises(ValueError, match="no positive output speed"):
+        speed_ratios({"b": hardware["b"]}, [300], "fast")
+
+
 def test_all_settings_from_one_benchmark():
     sample = sample_frame([300, 400, 500, 600], [40, 60, 80, 100])
     job = [300, 400, 500, 600] * 10
@@ -139,6 +151,25 @@ def test_leave_one_task_out_on_the_measured_runs():
     table = evaluate_transfer.summarize(evaluate_transfer.replay(groups, sorted(caps), k=20, draws=2, seed=0))
     errors = table.pivot(index="task", columns="method", values="median_abs_error_pct")
     assert (errors.transfer < 10).all() and (errors.transfer < errors.no_transfer).all()
+
+
+def test_leave_one_task_out_with_an_incomplete_run(tmp_path):
+    """One request missing from a run: that run has no wall time and is skipped, the rest still works."""
+    for name in ("llm_requests.csv", "llm_request_runs.csv"):
+        (tmp_path / name).write_bytes((evaluate_transfer.REQUEST_DIR / name).read_bytes())
+    with (tmp_path / "llm_request_runs.csv").open(encoding="utf-8-sig") as stream:
+        target = next(r["run_id"] for r in csv.DictReader(stream) if r["task"] == "summarize"
+                      and r["clock_mhz"] == "900" and r["role"] == "measured" and r["repeat"] == "2")
+    lines = (tmp_path / "llm_requests.csv").read_text(encoding="utf-8-sig").splitlines()
+    column = lines[0].split(",").index("run_id")
+    first = next(i for i, line in enumerate(lines) if i and line.split(",")[column] == target)
+    (tmp_path / "llm_requests.csv").write_text("\n".join(lines[:first] + lines[first + 1:]) + "\n", encoding="utf-8")
+
+    groups, _, caps = evaluate_transfer.job_profiler.read_request_csv(tmp_path)
+    hardware, overhead = evaluate_transfer.fits_without(groups, sorted(caps), "classify")
+    assert np.isfinite(overhead["summarize"]["900"])
+    table = evaluate_transfer.summarize(evaluate_transfer.replay(groups, sorted(caps), k=20, draws=1, seed=0))
+    assert (table[table.method == "transfer"].median_abs_error_pct < 10).all()
 
 
 # A fake llama-server: one token per word, timings proportional to the token counts.
@@ -197,6 +228,7 @@ def test_benchmark_against_a_fake_server(fake_server, tmp_path):
     assert saved["method"] == "tokens" and saved["token_count_offset"] == pytest.approx(TEMPLATE_EXTRA)
     assert saved["requests"] == 30 and len(saved["sample"]) == 8
     assert saved["low_s"] <= saved["duration_s"] <= saved["high_s"]
+    assert saved["benchmark_elapsed_s"] >= saved["sample_s"] > 0  # includes the warm-up and token counting
     assert all("text" not in row and "output" not in row for row in saved["sample"])
 
 
