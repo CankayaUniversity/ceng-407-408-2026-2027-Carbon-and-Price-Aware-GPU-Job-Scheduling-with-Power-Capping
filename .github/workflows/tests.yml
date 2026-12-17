@@ -15,9 +15,19 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+
     steps:
+      - name: Enable long paths on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -26,27 +36,54 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-          cache-dependency-path: requirements.txt
+          cache-dependency-path: |
+            requirements.txt
+            requirements-test.txt
 
       - name: Install dependencies
-        run: |
-          python -m pip install -r requirements.txt
-          python -m pip install requests
+        run: python -m pip install -r requirements-test.txt
 
       - name: Check dependencies
+        id: dependencies
         run: python -m pip check
 
+      - name: Test CI helpers
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python -m unittest discover -s .github/scripts/tests -v
+
+      - name: Lint Python for critical errors
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python -m ruff check --config .github/ruff.toml src test .github/scripts
+
       - name: Test data pipeline
-        run: cd src/data_pipeline && python -m pytest -q
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python .github/scripts/run_component_tests.py data-pipeline
 
       - name: Test panel
-        run: cd src/panel && python -m pytest -q
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python .github/scripts/run_component_tests.py panel
 
       - name: Test simulation
-        run: cd src/simulation && python -m pytest -q
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python .github/scripts/run_component_tests.py simulation
 
       - name: Test job profiler
-        run: python -m pytest -q src/job_profiler/tests
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python .github/scripts/run_component_tests.py job-profiler
 
       - name: Test shelly-plug-test
-        run: cd test/shelly-plug-test && python -m pytest -q
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python .github/scripts/run_component_tests.py measurement
+
+      - name: Publish test summary
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: python .github/scripts/summarize_tests.py
+
+      - name: Upload test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-${{ matrix.os }}
+          path: test-reports/
+          retention-days: 30
+          if-no-files-found: warn
