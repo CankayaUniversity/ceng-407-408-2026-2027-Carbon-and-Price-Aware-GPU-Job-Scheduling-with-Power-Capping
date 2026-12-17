@@ -82,6 +82,7 @@ def benchmark(args):
     rng = random.Random(args.seed)
     sample = rng.sample(prompts, args.sample_size)
     rows = []
+    started = time.perf_counter()
     with requests.Session() as session:
         for prompt in rng.sample(prompts, args.warmup):  # not measured: first requests are slower
             request_completion(session, args.server_url, {**parameters, "messages": prompt["messages"]},
@@ -103,6 +104,7 @@ def benchmark(args):
         if args.method == "tokens":
             counts = job_prompt_tokens(session, args.server_url, prompts,
                                        dict(zip(frame.id, frame.prompt_tokens)), args.timeout)
+    elapsed_s = time.perf_counter() - started  # warm-up + measured requests + token counting
     if counts is None:
         method, all_tokens, offset = "mean", [0] * len(prompts), None
     else:
@@ -116,7 +118,8 @@ def benchmark(args):
                                          run_to_run=run_to_run_sd(list(hardware), args.job_profile),
                                          method=method, confidence=args.confidence,
                                          ratio_prompt_tokens=None if counts else frame.prompt_tokens.tolist())
-    return frame, {**estimate, "settings": settings, "benchmark_setting": args.setting,
+    return frame, {**estimate, "benchmark_elapsed_s": elapsed_s,
+                   "settings": settings, "benchmark_setting": args.setting,
                    "task": args.task, "input": str(args.input), "seed": args.seed,
                    "warmup_requests": args.warmup, "token_count_offset": offset,
                    "capped_in_sample": int((frame.finish_reason == "length").sum()),
@@ -159,8 +162,9 @@ def main(argv=None):
     print(f"Estimated job duration at the current GPU setting: {result['duration_s']:.0f} s "
           f"({result['duration_s'] / 60:.1f} min); {100 * result['confidence']:.0f}% interval "
           f"{result['low_s']:.0f}-{result['high_s']:.0f} s")
-    print(f"The benchmark took about {100 * result['sample_s'] / result['duration_s']:.0f}% of the job's estimated "
-          f"duration; its answers are not reused.")
+    print(f"The whole benchmark (warm-up, measured requests and token counting) took "
+          f"{result['benchmark_elapsed_s']:.1f} s, about {100 * result['benchmark_elapsed_s'] / result['duration_s']:.0f}% "
+          f"of the job's estimated duration; its answers are not reused.")
     if result["settings"]:
         print(f"\nAll settings (benchmark at {result['benchmark_setting']}; includes run-to-run variation):")
         for row in result["settings"]:

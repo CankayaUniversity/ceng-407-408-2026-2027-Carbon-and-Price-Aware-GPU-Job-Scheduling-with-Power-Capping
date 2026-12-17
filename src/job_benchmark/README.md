@@ -30,8 +30,9 @@ settings.
    because the job will be a different run than the benchmark.
 
 The sample's answers are not reused: the job still runs all requests afterwards, so the benchmark
-is an extra cost (`sample_s` in the output; about 4% of a classification job, 17% of a
-summarization job).
+is an extra cost. The output reports both `sample_s` (the measured requests only: about 4% of a
+classification job, 17% of a summarization job) and `benchmark_elapsed_s` (the whole benchmark,
+including the warm-up request and the token counting).
 
 ```powershell
 python src/job_benchmark/run_benchmark.py --task summarize --input test/shelly-plug-test/data/tasks/summarize_test.jsonl --server-url http://127.0.0.1:8080 --setting full
