@@ -73,10 +73,14 @@ def speed_ratios(hardware: dict, job_prompt_tokens, from_setting: str) -> dict:
 
 
 def estimate_all_settings(sample, job_prompt_tokens, from_setting: str, hardware: dict,
-                          run_to_run: float = 0.0, method: str = "tokens", confidence: float = 0.9) -> list[dict]:
+                          run_to_run: float = 0.0, method: str = "tokens", confidence: float = 0.9,
+                          ratio_prompt_tokens=None) -> list[dict]:
     """One estimate per GPU setting of the profile, from a sample measured at `from_setting`.
 
-    `run_to_run` is the relative standard deviation between repeated runs (see run_to_run_sd)."""
+    `run_to_run` is the relative standard deviation between repeated runs (see run_to_run_sd).
+    The speed ratios are evaluated at `ratio_prompt_tokens` (default: the job's prompt tokens); when
+    the job's counts are unknown, pass the sample's, a random sample of the same distribution."""
+    ratio_tokens = job_prompt_tokens if ratio_prompt_tokens is None else ratio_prompt_tokens
     n = len(job_prompt_tokens)
     # The job's prompt and output parts at the benchmark setting, for the spread of the ratios.
     prompt_part = estimate_job(sample, job_prompt_tokens, method=method).get("prompt_part_s")
@@ -84,7 +88,7 @@ def estimate_all_settings(sample, job_prompt_tokens, from_setting: str, hardware
     if prompt_part is None:
         prompt_part = n * float(sample.prompt_s.mean())
     rows = []
-    for setting, (prompt_scales, output_scales) in speed_ratios(hardware, job_prompt_tokens, from_setting).items():
+    for setting, (prompt_scales, output_scales) in speed_ratios(hardware, ratio_tokens, from_setting).items():
         spread = 0.0
         if len(prompt_scales) > 1:
             spread = float(np.hypot(np.std(prompt_scales, ddof=1) * prompt_part,

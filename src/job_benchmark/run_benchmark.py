@@ -111,9 +111,11 @@ def benchmark(args):
     settings = []
     if args.setting:
         hardware = load_hardware(args.profile_model)
+        # Without the job's token counts, the ratios use the sample's (reported by the server).
         settings = estimate_all_settings(frame, all_tokens, args.setting, hardware,
                                          run_to_run=run_to_run_sd(list(hardware), args.job_profile),
-                                         method=method, confidence=args.confidence)
+                                         method=method, confidence=args.confidence,
+                                         ratio_prompt_tokens=None if counts else frame.prompt_tokens.tolist())
     return frame, {**estimate, "settings": settings, "benchmark_setting": args.setting,
                    "task": args.task, "input": str(args.input), "seed": args.seed,
                    "warmup_requests": args.warmup, "token_count_offset": offset,

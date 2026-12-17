@@ -14,9 +14,10 @@ from estimate import estimate_job
 import evaluate_sampling
 import evaluate_transfer
 import run_benchmark
-from transfer import estimate_all_settings, run_to_run_sd, speed_ratios
+from transfer import estimate_all_settings, load_hardware, run_to_run_sd, speed_ratios
 
 TEMPLATE_EXTRA = 7  # tokens the fake completion endpoint counts beyond /apply-template + /tokenize
+SERVER = {"count_tokens": True}  # False: the fake server has no /apply-template, so counting fails
 
 
 def sample_frame(prompt_tokens, output_tokens, prefill=0.001, decode=0.02, overhead=0.05):
@@ -157,7 +158,9 @@ def fake_server():
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            if self.path == "/apply-template":
+            if self.path == "/apply-template" and not SERVER["count_tokens"]:
+                self.reply({"error": "not found"}, status=404)
+            elif self.path == "/apply-template":
                 self.reply({"prompt": " ".join(m["content"] for m in body["messages"])})
             elif self.path == "/tokenize":
                 self.reply({"tokens": list(range(len(body["content"].split())))})
@@ -208,6 +211,20 @@ def test_benchmark_estimates_every_setting(fake_server, tmp_path):
     with pytest.raises(SystemExit):
         run_benchmark.main(["--task", "summarize", "--input", str(job_file(tmp_path)), "--server-url", fake_server,
                             "--sample-size", "8", "--setting", "3000", "--out-dir", str(out)])
+
+
+def test_without_token_counts_the_ratios_use_the_sample_tokens(fake_server, tmp_path, monkeypatch):
+    monkeypatch.setitem(SERVER, "count_tokens", False)
+    out = tmp_path / "out"
+    run_benchmark.main(["--task", "summarize", "--input", str(job_file(tmp_path)), "--server-url", fake_server,
+                        "--sample-size", "8", "--setting", "full", "--out-dir", str(out)])
+    saved = json.loads(next(out.glob("benchmark_summarize_*.json")).read_text())
+    assert saved["method"] == "mean"
+    sample_tokens = [row["prompt_tokens"] for row in saved["sample"]]
+    expected = np.mean(speed_ratios(load_hardware(), sample_tokens, "full")["900"][0])
+    slow = next(row for row in saved["settings"] if row["setting"] == "900")
+    assert slow["prompt_scale"] == pytest.approx(expected)
+    assert slow["prompt_scale"] != pytest.approx(np.mean(speed_ratios(load_hardware(), [0] * 30, "full")["900"][0]))
 
 
 def test_too_large_sample_is_rejected(fake_server, tmp_path):
