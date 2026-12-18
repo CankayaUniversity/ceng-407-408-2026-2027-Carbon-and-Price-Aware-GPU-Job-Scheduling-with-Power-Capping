@@ -207,13 +207,13 @@ def test_leave_one_task_out_on_the_measured_runs():
     assert (energy.transfer < 10).all() and (table.energy_comparisons > 0).all()
 
 
-def copy_requests(directory, remove):
-    """The measured request tables with the summarize runs at 900 MHz either removed ("runs") or
+def copy_requests(directory, remove, tasks=("summarize",)):
+    """The measured request tables with the runs of `tasks` at 900 MHz either removed ("runs") or
     missing their first request ("one_request")."""
     lines = {name: (evaluate_transfer.REQUEST_DIR / name).read_text(encoding="utf-8-sig").splitlines()
              for name in ("llm_requests.csv", "llm_request_runs.csv")}
     runs = list(csv.DictReader(lines["llm_request_runs.csv"]))
-    targets = {r["run_id"] for r in runs if r["task"] == "summarize" and r["clock_mhz"] == "900"
+    targets = {r["run_id"] for r in runs if r["task"] in tasks and r["clock_mhz"] == "900"
                and r["role"] == "measured"}
     column = lines["llm_requests.csv"][0].split(",").index("run_id")
     requests, dropped = [lines["llm_requests.csv"][0]], set()
@@ -242,6 +242,18 @@ def test_leave_one_task_out_with_missing_measurements(tmp_path, remove):
     assert evaluate_transfer.missing_runs(groups, tasks) == [("summarize", "900", r) for r in (1, 2, 3)]
     table = evaluate_transfer.summarize(evaluate_transfer.replay(groups, tasks, k=20, draws=1, seed=0))
     assert (table.groupby("task").comparisons.nunique() == 1).all()  # every method on the same estimates
+    assert (table[table.method == "transfer"].median_abs_error_pct < 10).all()
+
+
+def test_benchmark_setting_without_any_other_task_is_unavailable(tmp_path):
+    """No classify or summarize runs at 900 MHz: with synth held out, no other task can carry a
+    benchmark at 900, so those transfer estimates are reported as unavailable instead of failing."""
+    copy_requests(tmp_path, "runs", tasks=("classify", "summarize"))
+    groups, _, caps = evaluate_transfer.job_profiler.read_request_csv(tmp_path)
+    table = evaluate_transfer.summarize(evaluate_transfer.replay(groups, sorted(caps), k=20, draws=1, seed=0))
+    synth = table[table.task == "synth"].set_index("method")
+    assert synth.loc["transfer", "unavailable"] > 0 and synth.loc["no_transfer", "unavailable"] == 0
+    assert synth.comparisons.nunique() == 1  # every method on the same estimates
     assert (table[table.method == "transfer"].median_abs_error_pct < 10).all()
 
 
