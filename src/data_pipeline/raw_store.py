@@ -80,8 +80,11 @@ def disk_rows(call):
             for p in (RAW_DIR / call).glob("*.parquet")}
 
 
-def problem(call, month, df):
-    """Why `df` must not replace the month file on disk, or None if it is fine."""
+def problem(call, month, df, old_rows):
+    """Why `df` must not replace the month file on disk, or None if it is fine.
+
+    `old_rows` is the number of rows of the file on disk (0 if there is none).
+    """
     missing = [c for c in COLUMNS[call] if c not in df.columns]
     if missing:
         return f"missing columns {missing}"
@@ -90,15 +93,14 @@ def problem(call, month, df):
         return "duplicate hours"
     if ((hours.dt.year != month.year) | (hours.dt.month != month.month)).any():
         return "hours outside the month"
-    old = disk_rows(call).get(month, 0)
-    if len(df) < old:
-        return f"{len(df)} rows, fewer than the {old} on disk"
+    if len(df) < old_rows:
+        return f"{len(df)} rows, fewer than the {old_rows} on disk"
     return None
 
 
-def save_month(call, month, df):
+def save_month(call, month, df, old_rows):
     """Save a downloaded month, unless it has a problem. Returns the problem, or None."""
-    reason = problem(call, month, df)
+    reason = problem(call, month, df, old_rows)
     if reason is None:
         atomic_write(month_path(call, month), lambda tmp: df.to_parquet(tmp, index=False))
     return reason

@@ -81,7 +81,7 @@ def test_shorter_or_invalid_download_keeps_the_old_file():
 
 
 def test_file_without_manifest_row_is_added_to_the_manifest():
-    raw_store.save_month("ptf", pd.Period("2026-08", freq="M"), month_frame("ptf", "2026-08"))
+    raw_store.save_month("ptf", pd.Period("2026-08", freq="M"), month_frame("ptf", "2026-08"), 0)
     eptr, _, _ = run()
     assert ("ptf", "2026-08") not in eptr.calls   # complete on disk, outside the 3-month window
     assert manifest_row("ptf", "2026-08")["rows"] == 744

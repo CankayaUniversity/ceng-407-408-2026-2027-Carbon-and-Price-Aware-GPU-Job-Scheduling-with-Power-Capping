@@ -10,11 +10,16 @@ from fakes import month_frame
 SEP = pd.Period("2026-09", freq="M")
 
 
+def save(call, month, df):
+    """Save a download the way update.py does, against the rows on disk."""
+    return raw_store.save_month(call, month, df, raw_store.disk_rows(call).get(month, 0))
+
+
 def store(months, calls=CALLS):
     """Save full months for each call."""
     for call in calls:
         for m in months:
-            assert raw_store.save_month(call, pd.Period(m, freq="M"), month_frame(call, m)) is None
+            assert save(call, pd.Period(m, freq="M"), month_frame(call, m)) is None
 
 
 def ptf_values():
@@ -25,19 +30,19 @@ def ptf_values():
 
 def test_shorter_download_keeps_the_file(raw_dir):
     store(["2026-09"], ["ptf"])
-    reason = raw_store.save_month("ptf", SEP, month_frame("ptf", SEP, rows=500, value=2.0))
+    reason = save("ptf", SEP, month_frame("ptf", SEP, rows=500, value=2.0))
     assert "fewer than the 720 on disk" in reason
     assert len(ptf_values()) == 720 and (ptf_values() == 1.0).all()
 
 
 def test_same_length_download_replaces_the_file(raw_dir):
     store(["2026-09"], ["ptf"])
-    assert raw_store.save_month("ptf", SEP, month_frame("ptf", SEP, value=2.0)) is None
+    assert save("ptf", SEP, month_frame("ptf", SEP, value=2.0)) is None
     assert (ptf_values() == 2.0).all()
 
 
 def test_partial_month_is_saved_when_there_is_no_file(raw_dir):
-    assert raw_store.save_month("ptf", SEP, month_frame("ptf", SEP, rows=100)) is None
+    assert save("ptf", SEP, month_frame("ptf", SEP, rows=100)) is None
     assert raw_store.disk_rows("ptf") == {SEP: 100}
 
 
@@ -49,14 +54,14 @@ def test_partial_month_is_saved_when_there_is_no_file(raw_dir):
 def test_invalid_download_keeps_the_file(raw_dir, change, reason):
     store(["2026-09"], ["ptf"])
     bad = change(month_frame("ptf", SEP, value=2.0))
-    assert reason in raw_store.save_month("ptf", SEP, bad)
+    assert reason in save("ptf", SEP, bad)
     assert (ptf_values() == 1.0).all()
 
 
 def test_hour_in_the_next_month_in_istanbul_time_is_outside(raw_dir):
     # 2026-09-30 21:00 UTC is 2026-10-01 00:00 in Istanbul
     df = month_frame("ptf", SEP, rows=1).assign(date="2026-09-30T21:00:00+00:00")
-    assert raw_store.problem("ptf", SEP, df) == "hours outside the month"
+    assert raw_store.problem("ptf", SEP, df, 0) == "hours outside the month"
 
 
 def test_atomic_write_leaves_no_temp_file_and_keeps_the_old_file_on_error(raw_dir):
@@ -93,7 +98,7 @@ def test_file_without_manifest_row_stops_the_build_until_the_manifest_is_rebuilt
 def test_changed_file_stops_the_build(raw_dir):
     store(["2026-09"])
     raw_store.write_manifest()
-    raw_store.save_month("ptf", SEP, month_frame("ptf", SEP, value=2.0))
+    save("ptf", SEP, month_frame("ptf", SEP, value=2.0))
     with pytest.raises(SystemExit, match="ptf 2026-09"):
         raw_store.check_manifest(raw_store.scan_disk())
 
@@ -109,7 +114,7 @@ def test_incomplete_older_month_stops_the_build(raw_dir):
     store(["2026-08", "2026-09"])
     aug = pd.Period("2026-08", freq="M")
     raw_store.month_path("rt-gen", aug).unlink()
-    raw_store.save_month("rt-gen", aug, month_frame("rt-gen", aug, rows=500))
+    save("rt-gen", aug, month_frame("rt-gen", aug, rows=500))
     with pytest.raises(SystemExit, match=r"incomplete[\s\S]*rt-gen: 2026-08 \(500/744 rows\)"
                                          r"[\s\S]*update\.py"):
         raw_store.check_gaps(raw_store.scan_disk(), SEP)
@@ -120,11 +125,11 @@ def test_fetched_at_changes_only_when_the_values_change(raw_dir):
     path = raw_store.month_path("ptf", SEP)
     first = raw_store.write_manifest()["fetched_at"][0]
 
-    raw_store.save_month("ptf", SEP, month_frame("ptf", SEP))   # same values again
+    save("ptf", SEP, month_frame("ptf", SEP))   # same values again
     os.utime(path, (path.stat().st_mtime + 3600,) * 2)
     assert raw_store.write_manifest()["fetched_at"][0] == first
 
-    raw_store.save_month("ptf", SEP, month_frame("ptf", SEP, value=2.0))
+    save("ptf", SEP, month_frame("ptf", SEP, value=2.0))
     os.utime(path, (path.stat().st_mtime + 7200,) * 2)
     assert raw_store.write_manifest()["fetched_at"][0] != first
 

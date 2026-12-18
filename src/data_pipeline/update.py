@@ -44,13 +44,13 @@ def call_with_retry(eptr, call, start, end):
             time.sleep(wait)
 
 
-def fetch_month(eptr, call, month):
+def fetch_month(eptr, call, month, old_rows):
     """Download one month and save it. Returns why it was not saved, or None."""
     df = call_with_retry(eptr, call, month.start_time.strftime("%Y-%m-%d"),
                          month.end_time.strftime("%Y-%m-%d"))
     if df is None or len(df) == 0:
         return "0 rows (not published yet?)"
-    reason = raw_store.save_month(call, month, df)
+    reason = raw_store.save_month(call, month, df, old_rows)
     if reason is None:
         expected = raw_store.expected_rows(month)
         note = "" if len(df) == expected else f" of {expected} (incomplete)"
@@ -65,11 +65,12 @@ def update(eptr, full=False, today=None):
     """
     failed, not_saved = [], []
     for call in CALLS:
-        months = raw_store.months_to_fetch(call, raw_store.disk_rows(call), today, full)
+        on_disk = raw_store.disk_rows(call)
+        months = raw_store.months_to_fetch(call, on_disk, today, full)
         print(f"{call}: {len(months)} months" if months else f"{call}: up to date")
         for month in months:
             try:
-                reason = fetch_month(eptr, call, month)
+                reason = fetch_month(eptr, call, month, on_disk.get(month, 0))
             except Exception as e:
                 print(f"  ERROR {call} {month}: {e}")
                 failed.append(f"{call} {month}")
