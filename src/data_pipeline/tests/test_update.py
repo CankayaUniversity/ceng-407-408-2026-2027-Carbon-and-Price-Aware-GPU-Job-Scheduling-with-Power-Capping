@@ -26,7 +26,7 @@ def run(responses=None):
 
 def manifest_row(call, month):
     m = raw_store.read_manifest()
-    return m[(m["call"] == call) & (m["month"] == month)].iloc[0]
+    return m[(m["call"] == call) & (m["month"] == pd.Period(month, freq="M"))].iloc[0]
 
 
 def test_full_run_saves_every_month_and_builds():
@@ -52,7 +52,8 @@ def test_failed_month_is_reported_and_stops_the_build():
     _, failed, _ = run({("ptf", "2026-08"): ValueError("bad parameter")})
     assert failed == ["ptf 2026-08"]
     assert raw_store.month_path("rt-gen", pd.Period("2026-08", freq="M")).exists()
-    assert "2026-08" not in set(raw_store.read_manifest().query("call == 'ptf'")["month"])
+    assert pd.Period("2026-08", freq="M") not in set(
+        raw_store.read_manifest().query("call == 'ptf'")["month"])
     with pytest.raises(SystemExit, match=r"ptf: 2026-08"):
         build_dataset.main()
 

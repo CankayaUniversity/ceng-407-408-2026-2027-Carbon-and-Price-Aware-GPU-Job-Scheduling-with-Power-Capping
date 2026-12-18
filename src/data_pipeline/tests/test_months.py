@@ -21,7 +21,8 @@ def full(months):
 
 def manifest(rows):
     df = pd.DataFrame(rows, columns=["call", "month", "rows"])
-    df["expected_rows"] = [expected_rows(pd.Period(m, freq="M")) for m in df["month"]]
+    df["month"] = pd.PeriodIndex(df["month"], freq="M")
+    df["expected_rows"] = [expected_rows(m) for m in df["month"]]
     return df
 
 

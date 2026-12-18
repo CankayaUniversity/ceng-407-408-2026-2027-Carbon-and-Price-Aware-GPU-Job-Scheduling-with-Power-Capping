@@ -135,18 +135,27 @@ def scan_disk():
             month = pd.Period(path.stem, freq="M")
             df = pd.read_parquet(path)
             written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
-            rows.append({"call": call, "month": str(month),
+            rows.append({"call": call, "month": month,
                          "fetched_at": written.isoformat(timespec="seconds"),
                          "rows": len(df), "expected_rows": expected_rows(month),
                          "sha256": data_sha256(df)})
     out = pd.DataFrame(rows, columns=MANIFEST_COLUMNS)
+    out["month"] = as_months(out["month"])
     return out.sort_values(["call", "month"]).reset_index(drop=True)
+
+
+def as_months(values):
+    """`values` as monthly Periods, the type every `month` column and key uses."""
+    return pd.PeriodIndex(values, freq="M")
 
 
 def read_manifest():
     if not MANIFEST_PATH.exists():
-        return pd.DataFrame(columns=MANIFEST_COLUMNS)
-    return pd.read_csv(MANIFEST_PATH, dtype={"month": str})
+        manifest = pd.DataFrame(columns=MANIFEST_COLUMNS)
+    else:
+        manifest = pd.read_csv(MANIFEST_PATH, dtype={"month": str})
+    manifest["month"] = as_months(manifest["month"])
+    return manifest
 
 
 def write_manifest():
@@ -174,7 +183,7 @@ def check_manifest(disk):
     diff = disk[cols].merge(read_manifest()[cols], how="outer", indicator=True)
     diff = diff[diff["_merge"] != "both"].drop_duplicates(["call", "month"])
     if len(diff):
-        months = ", ".join(diff["call"] + " " + diff["month"])
+        months = ", ".join(diff["call"] + " " + diff["month"].astype(str))
         raise SystemExit(f"MANIFEST.csv does not match the files in data/raw/ for: {months}.\n"
                          "Run src/data_pipeline/update.py to fix it.")
 
@@ -191,7 +200,7 @@ def data_end(manifest):
     if missing:
         raise SystemExit(f"No complete month for {sorted(missing)}. "
                          "Run src/data_pipeline/update.py.")
-    return pd.Period(newest[CALLS].min(), freq="M")
+    return newest[CALLS].min()
 
 
 def check_gaps(manifest, end):
@@ -200,11 +209,11 @@ def check_gaps(manifest, end):
     for call in CALLS:
         rows = manifest.loc[manifest["call"] == call].set_index("month")["rows"]
         months = pd.period_range(CALL_START.get(call, START), end, freq="M")
-        missing = [str(m) for m in months if str(m) not in rows.index]
+        missing = [str(m) for m in months if m not in rows.index]
         if missing:
             gaps.append(f"  {call}: {', '.join(missing)}")
-        partial = [f"{m} ({rows[str(m)]}/{expected_rows(m)} rows)" for m in months
-                   if str(m) in rows.index and rows[str(m)] < expected_rows(m)]
+        partial = [f"{m} ({rows[m]}/{expected_rows(m)} rows)" for m in months
+                   if m in rows.index and rows[m] < expected_rows(m)]
         if partial:
             short.append(f"  {call}: {', '.join(partial)}")
     problems = []
