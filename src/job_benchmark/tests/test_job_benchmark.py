@@ -15,8 +15,8 @@ from estimate import estimate_job
 import evaluate_sampling
 import evaluate_transfer
 import run_benchmark
-from transfer import (PROFILE_MODEL, estimate_all_settings, load_hardware, run_to_run_sd, speed_ratios,
-                      unavailable_settings)
+from transfer import (PROFILE_MODEL, energy_estimate, estimate_all_settings, load_hardware, load_power,
+                      power_spread, run_to_run_sd, speed_ratios, unavailable_settings)
 
 TEMPLATE_EXTRA = 7  # tokens the fake completion endpoint counts beyond /apply-template + /tokenize
 SERVER = {"count_tokens": True, "completions": 0}  # count_tokens False: no /apply-template, counting fails
@@ -155,6 +155,39 @@ def test_all_settings_from_one_benchmark():
     assert wider["slow"]["high_s"] - wider["slow"]["low_s"] > rows["slow"]["high_s"] - rows["slow"]["low_s"]
 
 
+POWER = {"a": {"fast": (120.0, 20.0), "slow": (80.0, 20.0)}, "b": {"fast": (130.0, 30.0), "slow": (90.0, 30.0)}}
+
+
+def test_energy_is_duration_times_the_mean_power():
+    energy = energy_estimate(3600.0, 3600.0, 3600.0, POWER, "fast")
+    assert energy["energy_wh"] == pytest.approx(125.0) and energy["above_idle_wh"] == pytest.approx(100.0)
+    assert energy["power_w"] == pytest.approx(125.0) and energy["idle_w"] == pytest.approx(25.0)
+    assert energy["energy_low_wh"] < 125.0 < energy["energy_high_wh"]  # the tasks' power differs
+    assert energy_estimate(3600.0, 3600.0, 3600.0, {"a": POWER["a"]}, "fast")["energy_high_wh"] == pytest.approx(120.0)
+    assert energy_estimate(100.0, 90.0, 110.0, POWER, "medium") is None
+
+
+def test_power_spread_is_pooled_over_the_settings():
+    deviations = [120 / 125 - 1, 130 / 125 - 1, 80 / 85 - 1, 90 / 85 - 1]
+    assert power_spread(POWER) == pytest.approx(np.sqrt(np.sum(np.square(deviations)) / 2))
+    assert power_spread({"a": POWER["a"]}) == 0.0
+
+
+def test_all_settings_carry_energy_when_power_is_given():
+    sample = sample_frame([300, 400, 500, 600], [40, 60, 80, 100])
+    power = {"a": {"fast": (120.0, 20.0)}, "b": {"fast": (130.0, 30.0)}}  # no power measured at "slow"
+    rows = {row["setting"]: row for row in estimate_all_settings(sample, [300, 400, 500, 600] * 10, "fast",
+                                                                 HARDWARE, power=power)}
+    assert rows["fast"]["energy_wh"] == pytest.approx(125.0 * rows["fast"]["duration_s"] / 3600)
+    assert rows["slow"]["energy_wh"] is None and rows["slow"]["duration_s"] > rows["fast"]["duration_s"]
+
+
+def test_profile_power_matches_the_model():
+    power = load_power()
+    assert set(power) == {"classify", "summarize", "synth"}
+    assert all(wall > idle > 0 for task in power.values() for wall, idle in task.values())
+
+
 def test_run_to_run_is_the_pooled_relative_spread(tmp_path):
     path = tmp_path / "job_profile.csv"
     pd.DataFrame({"job": ["llm_a_10", "llm_a_10", "llm_b_5", "llm_c_7"], "n_runs": [3, 3, 1, 3],
@@ -165,9 +198,13 @@ def test_run_to_run_is_the_pooled_relative_spread(tmp_path):
 
 def test_leave_one_task_out_on_the_measured_runs():
     groups, _, caps = evaluate_transfer.job_profiler.read_request_csv(evaluate_transfer.REQUEST_DIR)
-    table = evaluate_transfer.summarize(evaluate_transfer.replay(groups, sorted(caps), k=20, draws=2, seed=0))
+    readings = evaluate_transfer.meter_readings(groups)
+    table = evaluate_transfer.summarize(evaluate_transfer.replay(groups, sorted(caps), k=20, draws=2, seed=0,
+                                                                 readings=readings))
     errors = table.pivot(index="task", columns="method", values="median_abs_error_pct")
     assert (errors.transfer < 10).all() and (errors.transfer < errors.no_transfer).all()
+    energy = table.pivot(index="task", columns="method", values="energy_median_abs_error_pct")
+    assert (energy.transfer < 10).all() and (table.energy_comparisons > 0).all()
 
 
 def copy_requests(directory, remove):
@@ -277,6 +314,9 @@ def test_benchmark_estimates_every_setting(fake_server, tmp_path):
     durations = {row["setting"]: row["duration_s"] for row in saved["settings"]}
     assert set(durations) == {"900", "1200", "1500", "1800", "2100", "full"}
     assert durations["900"] > durations["full"]
+    for row in saved["settings"]:
+        assert row["energy_low_wh"] <= row["energy_wh"] <= row["energy_high_wh"]
+        assert 0 < row["above_idle_wh"] < row["energy_wh"]
     with pytest.raises(SystemExit):
         run_benchmark.main(["--task", "summarize", "--input", str(job_file(tmp_path)), "--server-url", fake_server,
                             "--sample-size", "8", "--setting", "3000", "--out-dir", str(out)])
