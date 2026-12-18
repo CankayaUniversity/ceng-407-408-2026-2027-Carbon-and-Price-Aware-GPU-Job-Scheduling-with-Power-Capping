@@ -32,7 +32,8 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "job_profiler"))
 import job_profiler  # noqa: E402
 from estimate import estimate_job  # noqa: E402
-from transfer import _part, energy_estimate, estimate_all_settings, run_to_run_sd, speed_ratios  # noqa: E402
+from transfer import (_part, energy_estimate, estimate_all_settings, run_to_run_sd, settings_of,  # noqa: E402
+                      speed_ratios)
 
 REQUEST_DIR = job_profiler.SHELLY / "data" / "raw" / "requests"
 METER_DIR = job_profiler.SHELLY / "data" / "raw" / "sweeps"
@@ -116,7 +117,10 @@ def replay(groups, tasks, k: int, draws: int, seed: int, readings=None) -> pd.Da
                 rows = np.array([row[1:] for row in run["rows"]], dtype=float)  # prompt, output, prompt_s, output_s
                 prompt_all = rows[:, 0]
                 targets = {s: complete_runs(groups, new_task, s).get(repeat) for s in job_profiler.CLOCKS}
-                ratios = speed_ratios(hardware, prompt_all, measured_at) if hardware else {}
+                # If no other task has a fit at the benchmark setting, the transfer method has no
+                # estimate from it (counted as unavailable), while the baselines still have one.
+                ratios = (speed_ratios(hardware, prompt_all, measured_at)
+                          if measured_at in settings_of(hardware) else {})
                 # The profile_only baseline uses the other tasks that have a fit and an overhead at the setting.
                 baseline_tasks = {s: [t for t in hardware if s in hardware[t] and s in overhead[t]]
                                   for s in job_profiler.CLOCKS}
@@ -130,7 +134,7 @@ def replay(groups, tasks, k: int, draws: int, seed: int, readings=None) -> pd.Da
                     same = estimate_job(sample, prompt_all)
                     mean_output = float(sample.output_tokens.mean())
                     estimates = ({row["setting"]: row for row in estimate_all_settings(
-                        sample, prompt_all, measured_at, hardware, run_to_run, ratios=ratios)} if hardware else {})
+                        sample, prompt_all, measured_at, hardware, run_to_run, ratios=ratios)} if ratios else {})
                     for setting, target in targets.items():
                         if target is None:
                             continue  # no complete run to compare with (see missing_runs)
