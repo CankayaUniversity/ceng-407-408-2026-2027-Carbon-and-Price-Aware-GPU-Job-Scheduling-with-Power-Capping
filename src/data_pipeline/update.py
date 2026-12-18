@@ -21,6 +21,9 @@ TRANSIENT_ERRORS = (TimeoutError, ConnectionError, urllib3.exceptions.HTTPError)
 
 def retry_wait(exc, attempt):
     """Seconds to wait before trying again, or None if trying again will not help."""
+    # eptr2 (1.4.0) raises a plain Exception with the HTTP status only in its message
+    # ("Request failed with status code: 429\n..."). If eptr2 changes that text, no
+    # status is found and only TRANSIENT_ERRORS are retried.
     status = re.search(r"status code: (\d{3})", str(exc))
     if status and status.group(1) == "429":   # too many requests
         return RATE_LIMIT_WAIT_S
