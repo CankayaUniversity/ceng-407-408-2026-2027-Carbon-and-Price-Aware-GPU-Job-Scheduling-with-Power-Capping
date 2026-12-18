@@ -1,4 +1,3 @@
-
 # CO₂RE — Carbon- and Price-Aware GPU Job Scheduling with Power Capping
 
 **Çankaya University · Computer Engineering · CENG 407–408 · 2026–2027**
@@ -24,7 +23,7 @@ For project documentation, planning, and research details, see the [Project Wiki
 
 Use Python 3.11 and run the following commands from the repository root.
 
-The data pipeline, simulation engine, job profiler, dashboard, and their tests share a single virtual environment and the root `requirements.txt`.
+The data pipeline, simulation engine, job profiler, and dashboard share a single virtual environment and the root `requirements.txt`. Testing and linting dependencies are installed from `requirements-test.txt` (see [Testing](#testing)).
 
 ### Windows (PowerShell)
 
@@ -83,26 +82,25 @@ Fetching new market data requires EPİAŞ credentials. See the [data pipeline do
 
 ## Testing
 
-Install the additional dependency required by the Shelly tests:
+Use the activated virtual environment and install the shared test dependencies from the repository root:
 
 ```bash
-python -m pip install requests
+python -m pip install -r requirements-test.txt
+python -m pip check
 ```
 
-Run `python -m pytest -v` from each of these directories:
-
-- `src/data_pipeline/`
-- `src/panel/`
-- `src/simulation/`
-- `test/shelly-plug-test/`
-
-For the job profiler, run from the repository root:
+Run the component tests with the same runner and coverage thresholds as CI:
 
 ```bash
-python -m pytest src/job_profiler/tests -v
+python .github/scripts/run_component_tests.py data-pipeline
+python .github/scripts/run_component_tests.py panel
+python .github/scripts/run_component_tests.py simulation
+python .github/scripts/run_component_tests.py job-profiler
+python .github/scripts/run_component_tests.py measurement
 ```
 
-See the [CI workflow](.github/workflows/tests.yml) for the full test configuration.
+See [Automated Testing and Coverage](.github/TESTING.md) for CI helper tests, linting, coverage thresholds, and reports.
+
 ## Contributing
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md) for branch conventions, commit messages, data handling, and pull request reviews.
