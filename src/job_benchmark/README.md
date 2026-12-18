@@ -9,8 +9,9 @@ settings.
 ## How it works
 
 1. A random sample of the job's requests (default 20) is sent to llama-server with the same request
-   settings as `run_tasks.py` (temperature 0, seed 42, same output limits). One unmeasured request
-   goes first, because the first request is slower.
+   settings as `run_tasks.py` (temperature 0, seed 42, same output limits, thinking off). One
+   unmeasured request goes first, because the first request is slower. A reply with thinking
+   (`<think>` or `reasoning_content`) stops the benchmark, as `run_tasks.py` counts it as failed.
 2. For each sampled request the client measures the wall time; the server reports prompt and output
    tokens and its own prompt and output time.
 3. The prompt token count of every request in the job is counted without inference
@@ -94,6 +95,7 @@ python src/job_benchmark/evaluate_transfer.py
 The methods are compared on the same estimates: if one method cannot make an estimate (e.g. no
 other task has measurements at that setting), it is left out for every method and counted in the
 `unavailable` column; runs that are missing or incomplete are listed, as they give no sample or target.
+A task with no estimate that every method could make stays in the table with 0 comparisons.
 
 Results (`results/transfer_accuracy.csv`; median error in % of the measured job duration, all
 benchmark and target setting pairs):
