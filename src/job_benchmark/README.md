@@ -29,6 +29,11 @@ settings.
    the measured tasks and the run-to-run variation of repeated runs (`results/job_profile.csv`),
    because the job will be a different run than the benchmark.
 
+Every setting also gets the job's energy, because the scheduler computes cost and carbon from it:
+the estimated duration times the profile tasks' mean wall power at that setting (`energy_wh`), and
+the same with the power above idle (`above_idle_wh`), as in the job profiler's `predict()`. The
+energy interval adds the spread of the power between the measured tasks to the duration's.
+
 If the profile has no measurements of a task at a setting (e.g. a profile trained on incomplete
 data), that task is left out of the ratios for that setting. A setting no task can carry the
 benchmark to is reported as not available before any request is sent, and a setting whose ratios
@@ -98,6 +103,22 @@ benchmark and target setting pairs):
 |classify|2.9%|20.0%|9.7%|89%|
 |summarize|1.8%|11.2%|1.9%|91%|
 |synth|0.8%|8.3%|1.3%|84%|
+
+Energy (the same estimates times the other tasks' mean wall power, against the wall energy the plug
+measured for each run):
+
+|New task|Benchmark + speed ratios|Same duration at every setting|Other tasks' profile only|90% interval coverage|
+|-|-:|-:|-:|-:|
+|classify|3.9%|19.6%|6.5%|85%|
+|summarize|2.5%|10.2%|2.7%|95%|
+|synth|3.7%|9.4%|3.1%|71%|
+
+The energy error is larger than the duration error because tasks draw different power at the same
+setting: up to about 5% above or below the other tasks' mean here (their idle power also differs,
+21–26 W, so conditions probably changed between the measurement days). The intervals
+include this spread as estimated from the other tasks, which is too little for synth, whose power
+differs from the other two more than they differ from each other. Measuring the job's own power
+during the benchmark (plug or NVML) would address this; it is not done yet.
 
 The setting changes a job's duration by up to 1.7 times (classify, 900 MHz vs full), so the
 benchmark alone is not enough; the other tasks' profile alone is biased for a task unlike them (classify: short answers,

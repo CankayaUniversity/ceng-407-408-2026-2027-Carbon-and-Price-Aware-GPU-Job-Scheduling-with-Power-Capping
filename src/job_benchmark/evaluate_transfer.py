@@ -7,7 +7,9 @@ compared with the measured run (same repeat number) at that setting. Incomplete 
 failed requests) are used for the fits but neither as a sample nor as a target; a task with no runs
 at a setting has no fit there and is left out of that setting's ratios and baseline. The methods are
 compared on the same estimates: an estimate that one method cannot make (no usable task in the
-other tasks' profile) is left out for all of them and counted as unavailable. Two baselines:
+other tasks' profile) is left out for all of them and counted as unavailable. The energy of every
+estimate (duration x the other tasks' mean wall power at the setting) is compared with the wall
+energy the plug measured for the run (data/raw/sweeps). Two baselines:
 
 * no_transfer: the benchmark's estimate is used unchanged at every setting;
 * profile_only: the other tasks' fits and overheads with the new task's prompt tokens and the
@@ -30,9 +32,10 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "job_profiler"))
 import job_profiler  # noqa: E402
 from estimate import estimate_job  # noqa: E402
-from transfer import _part, estimate_all_settings, run_to_run_sd, speed_ratios  # noqa: E402
+from transfer import _part, energy_estimate, estimate_all_settings, run_to_run_sd, speed_ratios  # noqa: E402
 
 REQUEST_DIR = job_profiler.SHELLY / "data" / "raw" / "requests"
+METER_DIR = job_profiler.SHELLY / "data" / "raw" / "sweeps"
 OUT_FILE = HERE / "results" / "transfer_accuracy.csv"
 
 
@@ -57,6 +60,35 @@ def fits_without(groups, tasks, new_task):
     return hardware, overhead
 
 
+def meter_readings(groups, meter_dir: Path = METER_DIR) -> dict:
+    """{run_id: (mean wall watts, idle watts, seconds)} of every measured run with a plug file,
+    read with the job profiler's raw_power()."""
+    readings = {}
+    for runs in groups.values():
+        for run in runs:
+            path = Path(meter_dir) / f"run_{run['run_id']}.csv"
+            if path.is_file():
+                readings[run["run_id"]] = job_profiler.raw_power(path)
+    return readings
+
+
+def power_without(groups, tasks, new_task, readings) -> dict:
+    """{task: {setting: (wall_w, idle_w)}} of every task but `new_task`: the mean over its runs with a
+    plug file, as in the job profiler's model."""
+    power = {}
+    for task in tasks:
+        if task == new_task:
+            continue
+        power[task] = {}
+        for setting in job_profiler.CLOCKS:
+            measured = [readings[run["run_id"]] for run in groups.get((task, setting), []) if run["run_id"] in readings]
+            if measured:
+                idle = [reading[1] for reading in measured if reading[1] is not None]
+                power[task][setting] = (float(np.mean([reading[0] for reading in measured])),
+                                        float(np.mean(idle)) if idle else None)
+    return power
+
+
 def complete_runs(groups, task, setting):
     return {run["repeat"]: run for run in groups.get((task, setting), []) if run["wall"] is not None}
 
@@ -67,13 +99,16 @@ def missing_runs(groups, tasks) -> list[tuple]:
             if repeat not in complete_runs(groups, task, setting)]
 
 
-def replay(groups, tasks, k: int, draws: int, seed: int) -> pd.DataFrame:
+def replay(groups, tasks, k: int, draws: int, seed: int, readings=None) -> pd.DataFrame:
     """One record per method and estimate; `comparison` numbers the estimates, `available` is False
-    when the method cannot make that estimate (its error is then NaN)."""
+    when the method cannot make that estimate (its error is then NaN). `readings` (meter_readings)
+    adds the energy errors; without them, or without a plug file or power, they are NaN."""
     rng = np.random.default_rng(seed)
     records, comparison = [], 0
+    readings = readings or {}
     for new_task in tasks:
         hardware, overhead = fits_without(groups, tasks, new_task)
+        power = power_without(groups, tasks, new_task, readings)
         hardware = {task: fits for task, fits in hardware.items() if fits}
         run_to_run = run_to_run_sd([task for task in tasks if task != new_task])
         for measured_at in job_profiler.CLOCKS:
@@ -106,17 +141,27 @@ def replay(groups, tasks, k: int, draws: int, seed: int) -> pd.DataFrame:
                             profile_only = prompt_parts[setting] + np.mean([
                                 len(prompt_all) * (_part(hardware[t][setting][1], [mean_output]) + overhead[t][setting])
                                 for t in baseline_tasks[setting]])
+                        reading = readings.get(target["run_id"])
+                        measured_wh = reading[0] * reading[2] / 3600 if reading else None
                         for method, value, low, high in (
                                 ("transfer", *((estimate["duration_s"], estimate["low_s"], estimate["high_s"])
                                                if estimate else (None, np.nan, np.nan))),
                                 ("no_transfer", same["duration_s"], same["low_s"], same["high_s"]),
                                 ("profile_only", profile_only, np.nan, np.nan)):
                             available = value is not None
+                            energy = (energy_estimate(value, low if method == "transfer" else value,
+                                                      high if method == "transfer" else value, power, setting)
+                                      if available and measured_wh else None)
                             records.append({"task": new_task, "measured_at": measured_at, "setting": setting,
                                             "same_setting": setting == measured_at, "method": method,
                                             "comparison": comparison, "available": available,
                                             "error_pct": 100 * (value / target["wall"] - 1) if available else np.nan,
-                                            "covered": available and low - 1e-9 <= target["wall"] <= high + 1e-9})
+                                            "covered": available and low - 1e-9 <= target["wall"] <= high + 1e-9,
+                                            "energy_error_pct": (100 * (energy["energy_wh"] / measured_wh - 1)
+                                                                 if energy else np.nan),
+                                            "energy_covered": (energy["energy_low_wh"] - 1e-9 <= measured_wh
+                                                               <= energy["energy_high_wh"] + 1e-9
+                                                               if energy and method == "transfer" else np.nan)})
     return pd.DataFrame(records)
 
 
@@ -134,19 +179,30 @@ def summarize(errors: pd.DataFrame) -> pd.DataFrame:
     table["unavailable"] = (~other.available).groupby([other.task, other.method]).sum().reindex(table.index)
     table["unavailable"] = table.unavailable.fillna(0).astype(int)
     table.loc[table.index.get_level_values("method") == "profile_only", "interval_coverage_pct"] = np.nan
+    if "energy_error_pct" in other:
+        energy = other[shared & other.energy_error_pct.notna()]
+        energy_table = energy.assign(abs_energy=energy.energy_error_pct.abs()).groupby(["task", "method"]).agg(
+            energy_median_abs_error_pct=("abs_energy", "median"),
+            energy_p90_abs_error_pct=("abs_energy", lambda e: e.quantile(0.9)),
+            energy_interval_coverage_pct=("energy_covered", lambda c: 100 * c.astype(float).mean()),
+            energy_comparisons=("comparison", "size"))
+        table = table.join(energy_table)
+        table["energy_comparisons"] = table.energy_comparisons.fillna(0).astype(int)
     return table.round(2).reset_index()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--request-dir", type=Path, default=REQUEST_DIR)
+    parser.add_argument("--meter-dir", type=Path, default=METER_DIR, help="plug files (run_<run id>.csv)")
     parser.add_argument("--sample-size", type=int, default=20)
     parser.add_argument("--draws", type=int, default=100)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=OUT_FILE)
     args = parser.parse_args()
     groups, _, caps = job_profiler.read_request_csv(args.request_dir)
-    errors = replay(groups, sorted(caps), args.sample_size, args.draws, args.seed)
+    errors = replay(groups, sorted(caps), args.sample_size, args.draws, args.seed,
+                    readings=meter_readings(groups, args.meter_dir))
     table = summarize(errors)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     table.to_csv(args.out, index=False)
