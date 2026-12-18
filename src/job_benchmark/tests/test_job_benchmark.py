@@ -15,10 +15,11 @@ from estimate import estimate_job
 import evaluate_sampling
 import evaluate_transfer
 import run_benchmark
-from transfer import estimate_all_settings, load_hardware, run_to_run_sd, speed_ratios
+from transfer import (PROFILE_MODEL, estimate_all_settings, load_hardware, run_to_run_sd, speed_ratios,
+                      unavailable_settings)
 
 TEMPLATE_EXTRA = 7  # tokens the fake completion endpoint counts beyond /apply-template + /tokenize
-SERVER = {"count_tokens": True}  # False: the fake server has no /apply-template, so counting fails
+SERVER = {"count_tokens": True, "completions": 0}  # count_tokens False: no /apply-template, counting fails
 
 
 def sample_frame(prompt_tokens, output_tokens, prefill=0.001, decode=0.02, overhead=0.05):
@@ -112,7 +113,7 @@ HARDWARE = {  # two tasks, two settings: "slow" reads 2x and writes 1.5x slower 
 
 def test_speed_ratios_follow_the_profile():
     ratios = speed_ratios(HARDWARE, [300, 500], "fast")
-    assert ratios["fast"] == ([1.0, 1.0], [1.0, 1.0])
+    assert ratios["fast"] == ([1.0], [1.0])  # the benchmark's own setting needs no ratio
     assert ratios["slow"][0] == pytest.approx([2.0, 2.0]) and ratios["slow"][1] == pytest.approx([1.5, 1.5])
     with pytest.raises(ValueError):
         speed_ratios(HARDWARE, [300], "medium")
@@ -125,8 +126,22 @@ def test_a_zero_slope_leaves_that_task_out_of_the_ratios():
     assert len(ratios["slow"][0]) == 2
     sample = sample_frame([300, 400, 500], [40, 60, 80])
     assert len(estimate_all_settings(sample, [300, 400, 500] * 5, "fast", hardware)) == 2
-    with pytest.raises(ValueError, match="no positive output speed"):
-        speed_ratios({"b": hardware["b"]}, [300], "fast")
+    only_b = {"b": hardware["b"]}
+    assert set(speed_ratios(only_b, [300], "fast")) == {"fast"}
+    assert "positive output speed" in unavailable_settings(only_b, "fast")["slow"]
+
+
+def test_a_task_without_a_setting_is_left_out_of_that_setting():
+    hardware = {"a": HARDWARE["a"],
+                "b": {"fast": HARDWARE["b"]["fast"], "medium": ([0.10, 0.0015], [-0.07, 0.025])}}
+    ratios = speed_ratios(hardware, [300, 500], "fast")
+    assert len(ratios["slow"][0]) == 1 and len(ratios["medium"][0]) == 1  # from "a" and "b" only
+    assert unavailable_settings(hardware, "fast") == {}
+    assert set(speed_ratios(hardware, [300], "slow")) == {"slow", "fast"}
+    assert "both slow and medium" in unavailable_settings(hardware, "slow")["medium"]
+    rows = {row["setting"]: row for row in estimate_all_settings(sample_frame([300, 400], [40, 60]), [300, 400] * 5,
+                                                                 "fast", hardware)}
+    assert rows["fast"]["ratio_tasks"] == 0 and rows["slow"]["ratio_tasks"] == 1
 
 
 def test_all_settings_from_one_benchmark():
@@ -155,22 +170,41 @@ def test_leave_one_task_out_on_the_measured_runs():
     assert (errors.transfer < 10).all() and (errors.transfer < errors.no_transfer).all()
 
 
-def test_leave_one_task_out_with_an_incomplete_run(tmp_path):
-    """One request missing from a run: that run has no wall time and is skipped, the rest still works."""
-    for name in ("llm_requests.csv", "llm_request_runs.csv"):
-        (tmp_path / name).write_bytes((evaluate_transfer.REQUEST_DIR / name).read_bytes())
-    with (tmp_path / "llm_request_runs.csv").open(encoding="utf-8-sig") as stream:
-        target = next(r["run_id"] for r in csv.DictReader(stream) if r["task"] == "summarize"
-                      and r["clock_mhz"] == "900" and r["role"] == "measured" and r["repeat"] == "2")
-    lines = (tmp_path / "llm_requests.csv").read_text(encoding="utf-8-sig").splitlines()
-    column = lines[0].split(",").index("run_id")
-    first = next(i for i, line in enumerate(lines) if i and line.split(",")[column] == target)
-    (tmp_path / "llm_requests.csv").write_text("\n".join(lines[:first] + lines[first + 1:]) + "\n", encoding="utf-8")
+def copy_requests(directory, remove):
+    """The measured request tables with the summarize runs at 900 MHz either removed ("runs") or
+    missing their first request ("one_request")."""
+    lines = {name: (evaluate_transfer.REQUEST_DIR / name).read_text(encoding="utf-8-sig").splitlines()
+             for name in ("llm_requests.csv", "llm_request_runs.csv")}
+    runs = list(csv.DictReader(lines["llm_request_runs.csv"]))
+    targets = {r["run_id"] for r in runs if r["task"] == "summarize" and r["clock_mhz"] == "900"
+               and r["role"] == "measured"}
+    column = lines["llm_requests.csv"][0].split(",").index("run_id")
+    requests, dropped = [lines["llm_requests.csv"][0]], set()
+    for line in lines["llm_requests.csv"][1:]:
+        run_id = line.split(",")[column]
+        if run_id in targets and (remove == "runs" or run_id not in dropped):
+            dropped.add(run_id)
+            continue
+        requests.append(line)
+    run_lines = lines["llm_request_runs.csv"]
+    if remove == "runs":
+        run_lines = [run_lines[0]] + [line for line, r in zip(run_lines[1:], runs) if r["run_id"] not in targets]
+    (directory / "llm_requests.csv").write_text("\n".join(requests) + "\n", encoding="utf-8")
+    (directory / "llm_request_runs.csv").write_text("\n".join(run_lines) + "\n", encoding="utf-8")
 
+
+@pytest.mark.parametrize("remove", ["runs", "one_request"])
+def test_leave_one_task_out_with_missing_measurements(tmp_path, remove):
+    """No runs (or only incomplete runs) of summarize at 900 MHz: no crash, the methods are compared on
+    the same estimates, and the unusable runs are listed."""
+    copy_requests(tmp_path, remove)
     groups, _, caps = evaluate_transfer.job_profiler.read_request_csv(tmp_path)
-    hardware, overhead = evaluate_transfer.fits_without(groups, sorted(caps), "classify")
-    assert np.isfinite(overhead["summarize"]["900"])
-    table = evaluate_transfer.summarize(evaluate_transfer.replay(groups, sorted(caps), k=20, draws=1, seed=0))
+    tasks = sorted(caps)
+    hardware, overhead = evaluate_transfer.fits_without(groups, tasks, "classify")
+    assert ("900" in hardware["summarize"]) == (remove == "one_request") and "900" not in overhead["summarize"]
+    assert evaluate_transfer.missing_runs(groups, tasks) == [("summarize", "900", r) for r in (1, 2, 3)]
+    table = evaluate_transfer.summarize(evaluate_transfer.replay(groups, tasks, k=20, draws=1, seed=0))
+    assert (table.groupby("task").comparisons.nunique() == 1).all()  # every method on the same estimates
     assert (table[table.method == "transfer"].median_abs_error_pct < 10).all()
 
 
@@ -198,6 +232,7 @@ def fake_server():
             elif self.path == "/tokenize":
                 self.reply({"tokens": list(range(len(body["content"].split())))})
             else:
+                SERVER["completions"] += 1
                 prompt = len(" ".join(m["content"] for m in body["messages"]).split()) + TEMPLATE_EXTRA
                 output = 12
                 self.reply({"choices": [{"message": {"content": "Three sentences."}, "finish_reason": "stop"}],
@@ -259,6 +294,47 @@ def test_without_token_counts_the_ratios_use_the_sample_tokens(fake_server, tmp_
     slow = next(row for row in saved["settings"] if row["setting"] == "900")
     assert slow["prompt_scale"] == pytest.approx(expected)
     assert slow["prompt_scale"] != pytest.approx(np.mean(speed_ratios(load_hardware(), [0] * 30, "full")["900"][0]))
+
+
+def profile_without(tmp_path, removals):
+    """A copy of the repository's profile model without some (task, setting) fits."""
+    model = json.loads(PROFILE_MODEL.read_text(encoding="utf-8"))
+    for task, setting in removals:
+        del model["tasks"][task]["settings"][setting]
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(model), encoding="utf-8")
+    return path
+
+
+def test_benchmark_with_a_profile_missing_a_task_at_the_setting(fake_server, tmp_path):
+    """summarize has no 900 MHz fit: classify and synth still carry a benchmark at 900 to every setting."""
+    out = tmp_path / "out"
+    model = profile_without(tmp_path, [("summarize", "900")])
+    run_benchmark.main(["--task", "summarize", "--input", str(job_file(tmp_path)), "--server-url", fake_server,
+                        "--sample-size", "8", "--setting", "900", "--profile-model", str(model), "--out-dir", str(out)])
+    saved = json.loads(next(out.glob("benchmark_summarize_*.json")).read_text())
+    assert {row["setting"] for row in saved["settings"]} == {"900", "1200", "1500", "1800", "2100", "full"}
+    assert saved["unavailable_settings"] == {}
+
+
+def test_unusable_setting_is_refused_before_any_request(fake_server, tmp_path, monkeypatch):
+    monkeypatch.setitem(SERVER, "completions", 0)
+    model = profile_without(tmp_path, [(task, "900") for task in ("classify", "summarize", "synth")])
+    with pytest.raises(SystemExit):
+        run_benchmark.main(["--task", "summarize", "--input", str(job_file(tmp_path)), "--server-url", fake_server,
+                            "--sample-size", "8", "--setting", "900", "--profile-model", str(model),
+                            "--out-dir", str(tmp_path / "out")])
+    assert SERVER["completions"] == 0
+
+
+def test_settings_that_cannot_be_reached_are_reported(fake_server, tmp_path):
+    out = tmp_path / "out"
+    model = profile_without(tmp_path, [("classify", "900"), ("summarize", "900"), ("synth", "full")])
+    run_benchmark.main(["--task", "summarize", "--input", str(job_file(tmp_path)), "--server-url", fake_server,
+                        "--sample-size", "8", "--setting", "full", "--profile-model", str(model), "--out-dir", str(out)])
+    saved = json.loads(next(out.glob("benchmark_summarize_*.json")).read_text())
+    assert "900" in saved["unavailable_settings"]
+    assert "900" not in {row["setting"] for row in saved["settings"]}
 
 
 def test_too_large_sample_is_rejected(fake_server, tmp_path):
