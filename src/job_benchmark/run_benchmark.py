@@ -63,6 +63,16 @@ def job_prompt_tokens(session, server_url, prompts, sample_counts, timeout):
     return [counted[p["id"]] + offset for p in prompts], offset
 
 
+def checked_completion(session, server_url, payload, timeout):
+    """request_completion that stops on a thinking output: the task runs count such outputs as failed,
+    so a benchmark made of them would not describe the job."""
+    result = request_completion(session, server_url, payload, timeout)
+    if "<think>" in result["output"].casefold() or result["reasoning_chars"]:
+        raise SystemExit("The server returned thinking (<think> or reasoning_content), which the task runs "
+                         "count as failed. Start llama-server so that enable_thinking=false is applied.")
+    return result
+
+
 def benchmark(args):
     items = read_jsonl(args.input)
     labels_path = Path(args.labels) if args.labels else Path(args.input).with_name("labels.json")
@@ -89,11 +99,11 @@ def benchmark(args):
     started = time.perf_counter()
     with requests.Session() as session:
         for prompt in rng.sample(prompts, args.warmup):  # not measured: first requests are slower
-            request_completion(session, args.server_url, {**parameters, "messages": prompt["messages"]},
+            checked_completion(session, args.server_url, {**parameters, "messages": prompt["messages"]},
                                args.timeout)
         for prompt in sample:
             start = time.perf_counter()
-            result = request_completion(session, args.server_url,
+            result = checked_completion(session, args.server_url,
                                         {**parameters, "messages": prompt["messages"]}, args.timeout)
             wall_s = time.perf_counter() - start
             if result["prompt_ms"] == "" or result["predicted_ms"] == "":
