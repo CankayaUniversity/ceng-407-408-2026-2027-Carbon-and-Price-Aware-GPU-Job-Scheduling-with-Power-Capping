@@ -19,7 +19,8 @@ from transfer import (PROFILE_MODEL, energy_estimate, estimate_all_settings, loa
                       power_spread, run_to_run_sd, speed_ratios, unavailable_settings)
 
 TEMPLATE_EXTRA = 7  # tokens the fake completion endpoint counts beyond /apply-template + /tokenize
-SERVER = {"count_tokens": True, "completions": 0}  # count_tokens False: no /apply-template, counting fails
+SERVER = {"count_tokens": True, "completions": 0, "thinking": None}  # count_tokens False: no /apply-template,
+# counting fails; thinking "tag" or "reasoning": completions contain thinking
 
 
 def sample_frame(prompt_tokens, output_tokens, prefill=0.001, decode=0.02, overhead=0.05):
@@ -257,6 +258,27 @@ def test_benchmark_setting_without_any_other_task_is_unavailable(tmp_path):
     assert (table[table.method == "transfer"].median_abs_error_pct < 10).all()
 
 
+def test_task_without_shared_estimates_stays_in_the_summary():
+    """If one method can never estimate a task, the task keeps its rows, with 0 comparisons and its
+    unavailable counts, instead of disappearing from the table."""
+    rows, comparison = [], 0
+    for task in ("a", "b"):
+        for _ in range(3):
+            comparison += 1
+            for method in ("transfer", "no_transfer", "profile_only"):
+                available = not (task == "b" and method == "transfer")
+                rows.append({"task": task, "measured_at": "full", "setting": "900", "same_setting": False,
+                             "method": method, "comparison": comparison, "available": available,
+                             "error_pct": 5.0 if available else np.nan, "covered": available,
+                             "energy_error_pct": np.nan, "energy_covered": np.nan})
+    table = evaluate_transfer.summarize(pd.DataFrame(rows)).set_index(["task", "method"])
+    assert (table.loc["a"].comparisons == 3).all() and (table.loc["a"].unavailable == 0).all()
+    b = table.loc["b"]
+    assert set(b.index) == {"transfer", "no_transfer", "profile_only"}
+    assert (b.comparisons == 0).all() and b.median_abs_error_pct.isna().all()
+    assert b.loc["transfer", "unavailable"] == 3 and b.loc["no_transfer", "unavailable"] == 0
+
+
 # A fake llama-server: one token per word, timings proportional to the token counts.
 @pytest.fixture
 def fake_server():
@@ -284,7 +306,12 @@ def fake_server():
                 SERVER["completions"] += 1
                 prompt = len(" ".join(m["content"] for m in body["messages"]).split()) + TEMPLATE_EXTRA
                 output = 12
-                self.reply({"choices": [{"message": {"content": "Three sentences."}, "finish_reason": "stop"}],
+                message = {"content": "Three sentences."}
+                if SERVER["thinking"] == "tag":
+                    message["content"] = "<think>Let me see.</think>" + message["content"]
+                elif SERVER["thinking"] == "reasoning":
+                    message["reasoning_content"] = "Let me see."
+                self.reply({"choices": [{"message": message, "finish_reason": "stop"}],
                             "usage": {"prompt_tokens": prompt, "completion_tokens": output},
                             "timings": {"prompt_ms": 0.5 * prompt, "predicted_ms": 20.0 * output}})
 
@@ -387,6 +414,17 @@ def test_settings_that_cannot_be_reached_are_reported(fake_server, tmp_path):
     saved = json.loads(next(out.glob("benchmark_summarize_*.json")).read_text())
     assert "900" in saved["unavailable_settings"]
     assert "900" not in {row["setting"] for row in saved["settings"]}
+
+
+@pytest.mark.parametrize("thinking", ["tag", "reasoning"])
+def test_thinking_outputs_stop_the_benchmark(fake_server, tmp_path, monkeypatch, thinking):
+    """The task runs count thinking outputs as failed, so the benchmark refuses them too."""
+    monkeypatch.setitem(SERVER, "thinking", thinking)
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit, match="thinking"):
+        run_benchmark.main(["--task", "summarize", "--input", str(job_file(tmp_path)), "--server-url", fake_server,
+                            "--sample-size", "8", "--out-dir", str(out)])
+    assert not list(out.glob("benchmark_*"))
 
 
 def test_too_large_sample_is_rejected(fake_server, tmp_path):
