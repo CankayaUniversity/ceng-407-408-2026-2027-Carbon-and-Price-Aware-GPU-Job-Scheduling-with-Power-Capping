@@ -29,6 +29,11 @@ settings.
    the measured tasks and the run-to-run variation of repeated runs (`results/job_profile.csv`),
    because the job will be a different run than the benchmark.
 
+If the profile has no measurements of a task at a setting (e.g. a profile trained on incomplete
+data), that task is left out of the ratios for that setting. A setting no task can carry the
+benchmark to is reported as not available before any request is sent, and a setting whose ratios
+rest on a single task is flagged, because its interval cannot include the spread of the ratios.
+
 The sample's answers are not reused: the job still runs all requests afterwards, so the benchmark
 is an extra cost. The output reports both `sample_s` (the measured requests only: about 4% of a
 classification job, 17% of a summarization job) and `benchmark_elapsed_s` (the whole benchmark,
@@ -80,6 +85,10 @@ runs (same repeat number) at those settings.
 ```powershell
 python src/job_benchmark/evaluate_transfer.py
 ```
+
+The methods are compared on the same estimates: if one method cannot make an estimate (e.g. no
+other task has measurements at that setting), it is left out for every method and counted in the
+`unavailable` column; runs that are missing or incomplete are listed, as they give no sample or target.
 
 Results (`results/transfer_accuracy.csv`; median error in % of the measured job duration, all
 benchmark and target setting pairs):
