@@ -48,20 +48,13 @@ The table ends about two months in the past, because EPİAŞ publishes unlicense
 
 ## Raw data
 
-Raw files are stored in `data/raw/<call>/YYYY-MM.parquet`, one per data set and month. They are not in git: they stay only on the computer of the person who downloaded them. `data/raw/MANIFEST.csv` is in git and records which data the committed `hourly.parquet` was built from, one row per raw file:
+Raw files (`data/raw/<call>/YYYY-MM.parquet`) are not in git. `data/raw/MANIFEST.csv` is: one row per raw file with `call`, `month`, `fetched_at` (first download of these values), `rows` / `expected_rows` (fewer rows means missing hours) and `sha256` (a fingerprint of the values). `update.py` rewrites it at the end of every run. A changed `sha256` for an old month means EPİAŞ revised it.
 
-| Column | Meaning |
-|---|---|
-| `call`, `month` | Which data set and month the file holds |
-| `fetched_at` | When these values were first downloaded |
-| `rows`, `expected_rows` | Hours in the file and hours in that month. Fewer rows means missing hours. |
-| `sha256` | A fingerprint of the values. It changes only when the data changes. |
+- **Download:** missing or incomplete months, plus the last 3 months again (`REVISION_MONTHS` in `config.py`). `kgup-v1` starts at 2023-01.
+- **Download checks:** a file is replaced only if the download has the needed columns, no duplicate or out-of-month hour and no fewer rows. Failed months are retried next run.
+- **Build checks** (`checks.py`): the manifest must match the files on disk and every month up to the table end must be complete.
 
-`update.py` rewrites the manifest from the files on disk at the end of every run; it is never edited by hand. EPİAŞ sometimes changes values it already published, so a changed `sha256` for an old month shows exactly which month was revised.
-
-- **Download:** every month that is missing or has missing hours, plus the last 3 months again (`REVISION_MONTHS` in `config.py`), because recent values are revised. `kgup-v1` starts at 2023-01; it is all zeros before.
-- **Download checks:** a download replaces the file on disk only if it has the needed columns, no duplicate hour, no hour outside the month and no fewer rows than before. Failed months are listed at the end of the run and retried next time.
-- **Build checks** (`checks.py`): the manifest must match the files on disk, and every month up to the table end must be complete, so the table is never built from partial data. If EPİAŞ never publishes a month, the build stops at that gap.
+If EPİAŞ never publishes a month, the build stops at that gap; there is no way to skip it.
 
 ## Updating the data
 
@@ -75,20 +68,7 @@ Experiments fix their own date range and record the data tag (`data-YYYY-MM`) th
 
 ## Method
 
-`ci = Σ (generation_i × emission_factor_i) / (licensed + unlicensed generation)`, following Ulutaş and Kurt (2026). Direct (operational) CO₂ only, no life-cycle emissions. `ci` is an average, not a marginal, intensity. Unlicensed generation is settlement-based grid injection, a lower bound, so `ci` may be slightly overstated.
-
-| Source (`rt-gen` column) | tCO₂/MWh (= kgCO₂/kWh) |
-|---|---|
-| `lignite` | 1.122 |
-| `asphaltiteCoal` | 1.078 |
-| `blackCoal` | 1.045 |
-| `importCoal` | 0.800 |
-| `naturalGas`, `lng` | 0.400 (`lng` not in the ETKB list; assumed equal to natural gas) |
-| `fueloil`, `naphta` | 1.240 (`naphta` not in the ETKB list; assumed equal to fuel oil) |
-| `geothermal` | 0.580 (measured Turkish value; Ulutaş and Kurt use 0) |
-| `dammedHydro`, `river`, `wind`, `sun`, `biomass`, `wasteheat`, all unlicensed | 0 |
-
-`ci_planned` uses only the sources in both `kgup-v1` and `rt-gen`: `diger` and the `rt-gen`-only sources (~0.5% of generation) are left out. See `notebooks/planned_ci_eda.ipynb`.
+`ci` is the generation-weighted average emission factor of each hour. See [Grid Data: How Carbon Intensity Is Calculated](https://github.com/CankayaUniversity/ceng-407-408-2026-2027-Carbon-and-Price-Aware-GPU-Job-Scheduling-with-Power-Capping/wiki/Grid-Data#how-carbon-intensity-is-calculated).
 
 ## References
 
