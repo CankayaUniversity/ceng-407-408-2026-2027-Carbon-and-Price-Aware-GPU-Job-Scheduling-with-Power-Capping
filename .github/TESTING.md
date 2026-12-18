@@ -89,6 +89,7 @@ coverage in separate columns.
 | Panel | 80% |
 | Simulation | 60% |
 | Job profiler | 60% |
+| Job benchmark | 80% |
 | Measurement | 30% |
 
 These conservative floors are below the observed Ubuntu and Windows
