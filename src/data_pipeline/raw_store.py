@@ -13,9 +13,6 @@ from config import START, CALL_START, CALLS, COLUMNS, RAW_DIR, MANIFEST_PATH, RE
 
 TZ = "Europe/Istanbul"
 MANIFEST_COLUMNS = ["call", "month", "fetched_at", "rows", "expected_rows", "sha256"]
-NO_RAW_DATA = ("There are no raw files in data/raw/. To use the data, read the committed "
-               "data/processed/hourly.parquet. To rebuild it, run src/data_pipeline/update.py "
-               "(needs EPİAŞ credentials in .env).")
 
 
 def atomic_write(path, write):
@@ -80,8 +77,11 @@ def disk_rows(call):
             for p in (RAW_DIR / call).glob("*.parquet")}
 
 
-def problem(call, month, df):
-    """Why `df` must not replace the month file on disk, or None if it is fine."""
+def problem(call, month, df, old_rows):
+    """Why `df` must not replace the month file on disk, or None if it is fine.
+
+    `old_rows` is the number of rows of the file on disk (0 if there is none).
+    """
     missing = [c for c in COLUMNS[call] if c not in df.columns]
     if missing:
         return f"missing columns {missing}"
@@ -90,15 +90,14 @@ def problem(call, month, df):
         return "duplicate hours"
     if ((hours.dt.year != month.year) | (hours.dt.month != month.month)).any():
         return "hours outside the month"
-    old = disk_rows(call).get(month, 0)
-    if len(df) < old:
-        return f"{len(df)} rows, fewer than the {old} on disk"
+    if len(df) < old_rows:
+        return f"{len(df)} rows, fewer than the {old_rows} on disk"
     return None
 
 
-def save_month(call, month, df):
+def save_month(call, month, df, old_rows):
     """Save a downloaded month, unless it has a problem. Returns the problem, or None."""
-    reason = problem(call, month, df)
+    reason = problem(call, month, df, old_rows)
     if reason is None:
         atomic_write(month_path(call, month), lambda tmp: df.to_parquet(tmp, index=False))
     return reason
@@ -133,18 +132,27 @@ def scan_disk():
             month = pd.Period(path.stem, freq="M")
             df = pd.read_parquet(path)
             written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
-            rows.append({"call": call, "month": str(month),
+            rows.append({"call": call, "month": month,
                          "fetched_at": written.isoformat(timespec="seconds"),
                          "rows": len(df), "expected_rows": expected_rows(month),
                          "sha256": data_sha256(df)})
     out = pd.DataFrame(rows, columns=MANIFEST_COLUMNS)
+    out["month"] = as_months(out["month"])
     return out.sort_values(["call", "month"]).reset_index(drop=True)
+
+
+def as_months(values):
+    """`values` as monthly Periods, the type every `month` column and key uses."""
+    return pd.PeriodIndex(values, freq="M")
 
 
 def read_manifest():
     if not MANIFEST_PATH.exists():
-        return pd.DataFrame(columns=MANIFEST_COLUMNS)
-    return pd.read_csv(MANIFEST_PATH, dtype={"month": str})
+        manifest = pd.DataFrame(columns=MANIFEST_COLUMNS)
+    else:
+        manifest = pd.read_csv(MANIFEST_PATH, dtype={"month": str})
+    manifest["month"] = as_months(manifest["month"])
+    return manifest
 
 
 def write_manifest():
@@ -160,56 +168,3 @@ def write_manifest():
     out = out[MANIFEST_COLUMNS]
     atomic_write(MANIFEST_PATH, lambda tmp: out.to_csv(tmp, index=False, lineterminator="\n"))
     return out
-
-
-# --- checks before the build ------------------------------------------------
-
-def check_manifest(disk):
-    """Stop if MANIFEST.csv does not describe the files on disk (`disk` is from scan_disk)."""
-    if disk.empty:
-        raise SystemExit(NO_RAW_DATA)
-    cols = ["call", "month", "rows", "sha256"]
-    diff = disk[cols].merge(read_manifest()[cols], how="outer", indicator=True)
-    diff = diff[diff["_merge"] != "both"].drop_duplicates(["call", "month"])
-    if len(diff):
-        months = ", ".join(diff["call"] + " " + diff["month"])
-        raise SystemExit(f"MANIFEST.csv does not match the files in data/raw/ for: {months}.\n"
-                         "Run src/data_pipeline/update.py to fix it.")
-
-
-def data_end(manifest):
-    """Last month of the table: the newest month that is complete for every call.
-
-    A month is complete when it has a row for every hour. This keeps late or partial
-    ren-ul-gen months out of the table.
-    """
-    complete = manifest[manifest["rows"] == manifest["expected_rows"]]
-    newest = complete.groupby("call")["month"].max()
-    missing = set(CALLS) - set(newest.index)
-    if missing:
-        raise SystemExit(f"No complete month for {sorted(missing)}. "
-                         "Run src/data_pipeline/update.py.")
-    return pd.Period(newest[CALLS].min(), freq="M")
-
-
-def check_gaps(manifest, end):
-    """Stop if a month up to `end` is missing or incomplete, so the table never has a silent gap."""
-    gaps, short = [], []
-    for call in CALLS:
-        rows = manifest.loc[manifest["call"] == call].set_index("month")["rows"]
-        months = pd.period_range(CALL_START.get(call, START), end, freq="M")
-        missing = [str(m) for m in months if str(m) not in rows.index]
-        if missing:
-            gaps.append(f"  {call}: {', '.join(missing)}")
-        partial = [f"{m} ({rows[str(m)]}/{expected_rows(m)} rows)" for m in months
-                   if str(m) in rows.index and rows[str(m)] < expected_rows(m)]
-        if partial:
-            short.append(f"  {call}: {', '.join(partial)}")
-    problems = []
-    if gaps:
-        problems.append(f"Months missing up to {end}:\n" + "\n".join(gaps))
-    if short:
-        problems.append(f"Months incomplete up to {end}:\n" + "\n".join(short))
-    if problems:
-        raise SystemExit("\n".join(problems)
-                         + "\nRun src/data_pipeline/update.py to fetch or re-fetch them.")

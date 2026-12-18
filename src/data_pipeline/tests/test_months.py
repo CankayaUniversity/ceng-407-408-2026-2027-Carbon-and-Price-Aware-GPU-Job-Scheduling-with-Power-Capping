@@ -3,8 +3,9 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from raw_store import (call_months, data_end, expected_rows, istanbul_today,
-                       last_complete_month, months_to_fetch)
+from checks import data_end
+from raw_store import (call_months, expected_rows, istanbul_today, last_complete_month,
+                       months_to_fetch)
 from update import retry_wait
 
 TODAY = date(2026, 12, 9)
@@ -21,7 +22,8 @@ def full(months):
 
 def manifest(rows):
     df = pd.DataFrame(rows, columns=["call", "month", "rows"])
-    df["expected_rows"] = [expected_rows(pd.Period(m, freq="M")) for m in df["month"]]
+    df["month"] = pd.PeriodIndex(df["month"], freq="M")
+    df["expected_rows"] = [expected_rows(m) for m in df["month"]]
     return df
 
 

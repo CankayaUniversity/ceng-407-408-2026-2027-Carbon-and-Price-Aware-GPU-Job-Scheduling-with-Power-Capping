@@ -5,6 +5,7 @@ Method: see notebooks/EPIAS_eda.ipynb and notebooks/planned_ci_eda.ipynb.
 
 import pandas as pd
 
+import checks
 import raw_store
 from config import HOURLY_PATH, EMISSION_FACTORS, KGUP_TO_RTGEN
 
@@ -44,7 +45,7 @@ def compute_generation(gen, ul):
 
 def compute_planned_ci(kgup):
     """Planned carbon intensity from kgup-v1, over the sources it shares with rt-gen."""
-    src = kgup[list(KGUP_TO_RTGEN.values())]
+    src = kgup.rename(columns=KGUP_TO_RTGEN)[list(KGUP_TO_RTGEN.values())]
     emission_t = (src * pd.Series(EMISSION_FACTORS)[src.columns]).sum(axis=1, min_count=1)
     return emission_t / src.sum(axis=1, min_count=1)
 
@@ -83,12 +84,12 @@ def report(hourly, gen):
 
 def main():
     disk = raw_store.scan_disk()
-    raw_store.check_manifest(disk)
-    end = raw_store.data_end(disk)
-    raw_store.check_gaps(disk, end)
+    checks.check_manifest(disk)
+    end = checks.data_end(disk)
+    checks.check_gaps(disk, end)
     print(f"dataset end: {end} (newest month complete for every call)")
     ptf, gen, ul = load("ptf", end), load("rt-gen", end), load("ren-ul-gen", end)
-    kgup = load("kgup-v1", end).rename(columns=KGUP_TO_RTGEN)
+    kgup = load("kgup-v1", end)
     check_emission_factors(gen)
     # Computed before align_hourly adds empty rows: summing after that changes the
     # last digit of some values.
