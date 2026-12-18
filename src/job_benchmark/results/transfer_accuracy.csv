@@ -1,0 +1,10 @@
+task,method,median_abs_error_pct,p90_abs_error_pct,mean_error_pct,interval_coverage_pct,comparisons,unavailable,energy_median_abs_error_pct,energy_p90_abs_error_pct,energy_interval_coverage_pct,energy_comparisons
+classify,no_transfer,19.96,46.3,3.91,12.26,9000,0,19.57,52.48,,9000
+classify,profile_only,9.73,14.75,-9.22,,9000,0,6.53,11.48,,9000
+classify,transfer,2.9,7.2,-0.04,88.92,9000,0,3.9,9.37,85.39,9000
+summarize,no_transfer,11.24,36.78,1.94,23.82,9000,0,10.15,33.92,,9000
+summarize,profile_only,1.86,4.46,-0.79,,9000,0,2.66,6.34,,9000
+summarize,transfer,1.76,4.35,0.05,90.74,9000,0,2.46,6.08,94.84,9000
+synth,no_transfer,8.31,33.1,1.47,11.49,9000,0,9.35,30.89,,9000
+synth,profile_only,1.34,2.3,1.14,,9000,0,3.05,5.67,,9000
+synth,transfer,0.76,2.47,0.03,83.79,9000,0,3.67,5.86,70.7,9000
