@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from estimate import estimate_job  # noqa: E402
 from transfer import (JOB_PROFILE, PROFILE_MODEL, estimate_all_settings, job_profiler,  # noqa: E402
-                      load_hardware, run_to_run_sd, settings_of, unavailable_settings)
+                      load_hardware, load_power, run_to_run_sd, settings_of, unavailable_settings)
 
 sys.path.insert(0, str(job_profiler.SHELLY / "scripts"))
 from run_tasks import (MAX_TOKENS, REQUEST_DEFAULTS, load_labels, messages_for, read_jsonl,  # noqa: E402
@@ -120,7 +120,8 @@ def benchmark(args):
         settings = estimate_all_settings(frame, all_tokens, args.setting, hardware,
                                          run_to_run=run_to_run_sd(list(hardware), args.job_profile),
                                          method=method, confidence=args.confidence,
-                                         ratio_prompt_tokens=None if counts else frame.prompt_tokens.tolist())
+                                         ratio_prompt_tokens=None if counts else frame.prompt_tokens.tolist(),
+                                         power=load_power(args.profile_model))
     return frame, {**estimate, "benchmark_elapsed_s": elapsed_s,
                    "settings": settings, "unavailable_settings": unavailable, "benchmark_setting": args.setting,
                    "task": args.task, "input": str(args.input), "seed": args.seed,
@@ -171,8 +172,16 @@ def main(argv=None):
     if result["settings"]:
         print(f"\nAll settings (benchmark at {result['benchmark_setting']}; includes run-to-run variation):")
         for row in result["settings"]:
-            print(f"  {row['setting']:>5}: {row['duration_s']:7.0f} s   "
-                  f"{100 * result['confidence']:.0f}% interval {row['low_s']:.0f}-{row['high_s']:.0f} s")
+            line = (f"  {row['setting']:>5}: {row['duration_s']:7.0f} s ({row['low_s']:.0f}-{row['high_s']:.0f})")
+            if row.get("energy_wh") is not None:
+                line += f"   {row['energy_wh']:6.2f} Wh ({row['energy_low_wh']:.2f}-{row['energy_high_wh']:.2f})"
+                if row["above_idle_wh"] is not None:
+                    line += f"   above idle {row['above_idle_wh']:.2f} Wh"
+            else:
+                line += "   energy: no measured power at this setting"
+            print(line)
+        print(f"  ({100 * result['confidence']:.0f}% intervals; energy = duration x the profile's mean wall power "
+              f"at the setting)")
     for setting, reason in result["unavailable_settings"].items():
         print(f"  {setting:>5}: not available ({reason})")
     single = [row["setting"] for row in result["settings"] if row["ratio_tasks"] == 1]

@@ -26,6 +26,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "job_profiler"))
 import job_profiler  # noqa: E402
 from estimate import estimate_job  # noqa: E402
+from scipy import stats  # noqa: E402
 
 PROFILE_MODEL = job_profiler.REPO / "src" / "job_profiler" / "co2re_job_model.json"
 JOB_PROFILE = job_profiler.SHELLY / "results" / "job_profile.csv"
@@ -39,6 +40,70 @@ def load_hardware(path: Path = PROFILE_MODEL, exclude=()) -> dict:
     if not hardware:
         raise ValueError("the profile has no task to take speed ratios from")
     return hardware
+
+
+def load_power(path: Path = PROFILE_MODEL, exclude=()) -> dict:
+    """{task: {setting: (wall_w, idle_w)}} from the job profiler's model: the mean wall power while the
+    job runs and the idle power (may be None). Settings without a measured wall power are left out."""
+    model = json.loads(Path(path).read_text(encoding="utf-8"))
+    return {task: {setting: (config["wall_w"], config.get("idle_w")) for setting, config in profile["settings"].items()
+                   if config.get("wall_w")}
+            for task, profile in model["tasks"].items() if task not in exclude}
+
+
+def _watts(power: dict, setting: str, above_idle: bool) -> list[float]:
+    """The profile tasks' wall (or above-idle) power at a setting."""
+    if above_idle:
+        return [max(0.0, task[setting][0] - task[setting][1]) for task in power.values()
+                if setting in task and task[setting][1] is not None]
+    return [task[setting][0] for task in power.values() if setting in task]
+
+
+def power_spread(power: dict, above_idle: bool = False) -> float:
+    """Relative standard deviation of the power between the profile's tasks, pooled over all settings
+    (more stable than the spread at one setting, which rests on very few tasks); 0 with one task."""
+    deviations, groups = [], 0
+    for setting in settings_of(power):
+        watts = _watts(power, setting, above_idle)
+        if len(watts) > 1 and np.mean(watts) > 0:
+            deviations += [w / np.mean(watts) - 1 for w in watts]
+            groups += 1
+    if len(deviations) <= groups:
+        return 0.0
+    return float(np.sqrt(np.sum(np.square(deviations)) / (len(deviations) - groups)))
+
+
+def energy_estimate(duration_s: float, low_s: float, high_s: float, power: dict, setting: str,
+                    confidence: float = 0.9):
+    """Wall and above-idle energy (Wh) of a job at `setting`: duration x the profile tasks' mean power,
+    as in the job profiler's predict(). The interval adds the spread of the power between the tasks
+    (power_spread) to the duration's. None if no task of the profile has a measured wall power there."""
+    walls = _watts(power, setting, above_idle=False)
+    if not walls:
+        return None
+    margins = _watts(power, setting, above_idle=True)
+    z = stats.norm.ppf(0.5 + confidence / 2)
+    duration_half = (high_s - low_s) / 2 / duration_s if duration_s > 0 else 0.0
+
+    def energy(watts, spread):
+        mean_w = float(np.mean(watts))
+        half = float(np.hypot(duration_half, z * spread))
+        wh = mean_w * duration_s / 3600
+        return mean_w, wh, wh * (1 - half), wh * (1 + half)
+
+    power_w, wall_wh, wall_low, wall_high = energy(walls, power_spread(power))
+    result = {"power_w": power_w, "energy_wh": wall_wh, "energy_low_wh": wall_low, "energy_high_wh": wall_high,
+              "idle_w": None, "above_idle_wh": None, "above_idle_low_wh": None, "above_idle_high_wh": None,
+              "power_tasks": len(walls)}
+    if margins:
+        margin_w, above, above_low, above_high = energy(margins, power_spread(power, above_idle=True))
+        result.update(idle_w=power_w - margin_w, above_idle_wh=above, above_idle_low_wh=above_low,
+                      above_idle_high_wh=above_high)
+    return result
+
+
+ENERGY_KEYS = ("power_w", "energy_wh", "energy_low_wh", "energy_high_wh", "idle_w", "above_idle_wh",
+               "above_idle_low_wh", "above_idle_high_wh", "power_tasks")
 
 
 def run_to_run_sd(tasks, path: Path = JOB_PROFILE) -> float:
@@ -122,8 +187,11 @@ def unavailable_settings(hardware: dict, from_setting: str) -> dict:
 
 def estimate_all_settings(sample, job_prompt_tokens, from_setting: str, hardware: dict,
                           run_to_run: float = 0.0, method: str = "tokens", confidence: float = 0.9,
-                          ratio_prompt_tokens=None, ratios=None) -> list[dict]:
+                          ratio_prompt_tokens=None, ratios=None, power=None) -> list[dict]:
     """One estimate per GPU setting of the profile, from a sample measured at `from_setting`.
+
+    With `power` (from load_power), every row also has the energy (see energy_estimate); the energy
+    fields are None at a setting where no task of the profile has a measured wall power.
 
     `run_to_run` is the relative standard deviation between repeated runs (see run_to_run_sd).
     The speed ratios are evaluated at `ratio_prompt_tokens` (default: the job's prompt tokens); when
@@ -152,6 +220,11 @@ def estimate_all_settings(sample, job_prompt_tokens, from_setting: str, hardware
         # Tasks behind the ratios (0: the benchmark's own setting needs none). With one task, the
         # spread of the ratios is unknown and not in the interval.
         ratio_tasks = 0 if setting == from_setting else min(len(prompt_scales), len(output_scales))
-        rows.append({**result, "setting": setting, "measured_at": from_setting,
-                     "prompt_scale": prompt_scale, "output_scale": output_scale, "ratio_tasks": ratio_tasks})
+        row = {**result, "setting": setting, "measured_at": from_setting,
+               "prompt_scale": prompt_scale, "output_scale": output_scale, "ratio_tasks": ratio_tasks}
+        if power is not None:
+            energy = energy_estimate(result["duration_s"], result["low_s"], result["high_s"], power, setting,
+                                     confidence)
+            row.update(energy if energy else dict.fromkeys(ENERGY_KEYS))
+        rows.append(row)
     return rows
