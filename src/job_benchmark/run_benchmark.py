@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from estimate import estimate_job  # noqa: E402
 from transfer import (JOB_PROFILE, PROFILE_MODEL, estimate_all_settings, job_profiler,  # noqa: E402
-                      load_hardware, run_to_run_sd)
+                      load_hardware, run_to_run_sd, settings_of, unavailable_settings)
 
 sys.path.insert(0, str(job_profiler.SHELLY / "scripts"))
 from run_tasks import (MAX_TOKENS, REQUEST_DEFAULTS, load_labels, messages_for, read_jsonl,  # noqa: E402
@@ -70,10 +70,13 @@ def benchmark(args):
     prompts = [{"id": item["id"], "messages": messages_for(args.task, item, labels)} for item in items]
     if args.sample_size < 2 or args.sample_size > len(prompts):
         raise SystemExit(f"--sample-size must be between 2 and the number of requests ({len(prompts)})")
-    if args.setting:
-        known = list(next(iter(load_hardware(args.profile_model).values())))
+    hardware, unavailable = None, {}
+    if args.setting:  # checked before any request is sent
+        hardware = load_hardware(args.profile_model)
+        known = settings_of(hardware)
         if args.setting not in known:
             raise SystemExit(f"--setting must be one of the profile's settings: {', '.join(known)}")
+        unavailable = unavailable_settings(hardware, args.setting)
     parameters = {**REQUEST_DEFAULTS, "max_tokens": MAX_TOKENS[args.task]}
     if args.model:
         parameters["model"] = args.model
@@ -113,14 +116,13 @@ def benchmark(args):
     estimate = estimate_job(frame, all_tokens, method=method, confidence=args.confidence)
     settings = []
     if args.setting:
-        hardware = load_hardware(args.profile_model)
         # Without the job's token counts, the ratios use the sample's (reported by the server).
         settings = estimate_all_settings(frame, all_tokens, args.setting, hardware,
                                          run_to_run=run_to_run_sd(list(hardware), args.job_profile),
                                          method=method, confidence=args.confidence,
                                          ratio_prompt_tokens=None if counts else frame.prompt_tokens.tolist())
     return frame, {**estimate, "benchmark_elapsed_s": elapsed_s,
-                   "settings": settings, "benchmark_setting": args.setting,
+                   "settings": settings, "unavailable_settings": unavailable, "benchmark_setting": args.setting,
                    "task": args.task, "input": str(args.input), "seed": args.seed,
                    "warmup_requests": args.warmup, "token_count_offset": offset,
                    "capped_in_sample": int((frame.finish_reason == "length").sum()),
@@ -171,6 +173,12 @@ def main(argv=None):
         for row in result["settings"]:
             print(f"  {row['setting']:>5}: {row['duration_s']:7.0f} s   "
                   f"{100 * result['confidence']:.0f}% interval {row['low_s']:.0f}-{row['high_s']:.0f} s")
+    for setting, reason in result["unavailable_settings"].items():
+        print(f"  {setting:>5}: not available ({reason})")
+    single = [row["setting"] for row in result["settings"] if row["ratio_tasks"] == 1]
+    if single:
+        print(f"  Note: {', '.join(single)} rest on one profile task; their intervals do not include "
+              f"the uncertainty of the speed ratio.")
     if result["capped_in_sample"]:
         print(f"Note: {result['capped_in_sample']} sampled answers reached the output limit.")
     print(f"Saved: {path}")

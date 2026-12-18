@@ -61,19 +61,34 @@ def _ratio(numerator: float, denominator: float):
     return numerator / denominator if numerator > 0 and denominator > 0 else None
 
 
-def speed_ratios(hardware: dict, job_prompt_tokens, from_setting: str) -> dict:
-    """{setting: (prompt_scales, output_scales)}: one ratio per profile task of the time of the prompt
-    and output parts at each setting to their time at `from_setting`.
+def settings_of(hardware: dict) -> list[str]:
+    """Every setting that at least one task of the profile has, in the profile's order."""
+    settings = []
+    for coefficients in hardware.values():
+        settings += [setting for setting in coefficients if setting not in settings]
+    return settings
 
-    A task whose fit gives no positive time or slope for a part (e.g. a zero output-token slope) is
-    left out of that part's ratios; if no task is left, a ValueError names the setting and part."""
-    settings = [s for s in next(iter(hardware.values())) if all(s in task for task in hardware.values())]
+
+def carry_ratios(hardware: dict, job_prompt_tokens, from_setting: str) -> tuple[dict, dict]:
+    """Speed ratios from `from_setting` to every setting it can be carried to, and why the others cannot.
+
+    Returns ({setting: (prompt_scales, output_scales)}, {setting: reason}). A setting's ratios come from
+    the profile's tasks that have both settings and a positive time or slope for the part; a task
+    without one of the settings (missing measurements) or with a zero slope is left out. The
+    benchmark's own setting needs no ratio (both scales 1)."""
+    settings = settings_of(hardware)
     if from_setting not in settings:
         raise ValueError(f"unknown setting {from_setting!r}; the profile has {', '.join(settings)}")
-    ratios = {}
+    ratios, unavailable = {}, {}
     for setting in settings:
-        prompt_scales, output_scales = [], []
+        if setting == from_setting:
+            ratios[setting] = [1.0], [1.0]
+            continue
+        prompt_scales, output_scales, both = [], [], 0
         for coefficients in hardware.values():
+            if setting not in coefficients or from_setting not in coefficients:
+                continue
+            both += 1
             (read, write), (read0, write0) = coefficients[setting], coefficients[from_setting]
             prompt = _ratio(_part(read, job_prompt_tokens), _part(read0, job_prompt_tokens))
             if prompt is None:
@@ -81,12 +96,28 @@ def speed_ratios(hardware: dict, job_prompt_tokens, from_setting: str) -> dict:
             output = _ratio(write[1], write0[1])
             prompt_scales += [prompt] if prompt is not None else []
             output_scales += [output] if output is not None else []
-        for part, scales in (("prompt", prompt_scales), ("output", output_scales)):
-            if not scales:
-                raise ValueError(f"the profile has no positive {part} speed for setting {setting!r} "
-                                 f"or {from_setting!r}; cannot carry the benchmark there")
-        ratios[setting] = prompt_scales, output_scales
-    return ratios
+        if not both:
+            unavailable[setting] = f"no task in the profile has both {from_setting} and {setting}"
+        elif not prompt_scales or not output_scales:
+            part = "prompt" if not prompt_scales else "output"
+            unavailable[setting] = f"no task in the profile has a positive {part} speed at {from_setting} and {setting}"
+        else:
+            ratios[setting] = prompt_scales, output_scales
+    return ratios, unavailable
+
+
+def speed_ratios(hardware: dict, job_prompt_tokens, from_setting: str) -> dict:
+    """{setting: (prompt_scales, output_scales)} for the settings `from_setting` can be carried to
+    (one ratio per usable profile task; see carry_ratios)."""
+    return carry_ratios(hardware, job_prompt_tokens, from_setting)[0]
+
+
+def unavailable_settings(hardware: dict, from_setting: str) -> dict:
+    """{setting: reason} for the settings a benchmark at `from_setting` cannot be carried to.
+
+    Depends only on which settings and positive slopes the profile has, so it can be checked before
+    any request is sent."""
+    return carry_ratios(hardware, [1.0], from_setting)[1]
 
 
 def estimate_all_settings(sample, job_prompt_tokens, from_setting: str, hardware: dict,
@@ -118,6 +149,9 @@ def estimate_all_settings(sample, job_prompt_tokens, from_setting: str, hardware
         result = estimate_job(sample, job_prompt_tokens, method=method, confidence=confidence,
                               prompt_scale=prompt_scale, output_scale=output_scale,
                               extra_standard_error_s=float(np.hypot(spread, run_to_run * point)))
+        # Tasks behind the ratios (0: the benchmark's own setting needs none). With one task, the
+        # spread of the ratios is unknown and not in the interval.
+        ratio_tasks = 0 if setting == from_setting else min(len(prompt_scales), len(output_scales))
         rows.append({**result, "setting": setting, "measured_at": from_setting,
-                     "prompt_scale": prompt_scale, "output_scale": output_scale})
+                     "prompt_scale": prompt_scale, "output_scale": output_scale, "ratio_tasks": ratio_tasks})
     return rows
