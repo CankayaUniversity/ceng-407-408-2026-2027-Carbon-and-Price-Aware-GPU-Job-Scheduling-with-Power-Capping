@@ -129,6 +129,36 @@ class AnalysisUnchangedTest(unittest.TestCase):
             self.assertEqual(read_run(path), read_run(RAW_RUN))
 
 
+class JobFinishedTest(unittest.TestCase):
+    def args(self, command=None, work=None):
+        return types.SimpleNamespace(command=command, work=work)
+
+    def run_command_with_exit_code(self, code):
+        state = measure_run.RunState()
+        with tempfile.TemporaryDirectory() as folder, mock.patch("builtins.print"):
+            log = str(Path(folder) / "command.log")
+            measure_run.run_command(state, f'"{sys.executable}" -c "import sys; sys.exit({code})"', log)
+        return state
+
+    def test_a_failed_command_is_not_a_finished_job(self):
+        state = self.run_command_with_exit_code(7)
+        self.assertFalse(measure_run.job_finished(self.args(command="job"), state))
+
+    def test_a_successful_command_is_a_finished_job(self):
+        state = self.run_command_with_exit_code(0)
+        self.assertTrue(measure_run.job_finished(self.args(command="job"), state))
+
+    def test_matrix_job_must_reach_its_work_target(self):
+        state = measure_run.RunState()
+        state.work_done = 990
+        self.assertFalse(measure_run.job_finished(self.args(work=1000), state))
+        state.work_done = 1000
+        self.assertTrue(measure_run.job_finished(self.args(work=1000), state))
+
+    def test_a_timed_load_always_finishes(self):
+        self.assertTrue(measure_run.job_finished(self.args(), measure_run.RunState()))
+
+
 class KeepAwakeTest(unittest.TestCase):
     def test_does_nothing_outside_windows(self):
         with mock.patch.object(measure_run.os, "name", "posix"):
