@@ -20,6 +20,7 @@ except ImportError:
 DEVICE = "pc-1"
 TEMP_LIMIT_C = 92
 BATTERY_EXIT_CODE = 3  # exit code when the battery was charging or discharging; sweep.py repeats such runs
+FAILED_EXIT_CODE = 4  # exit code when the job did not finish; sweep.py stops and does not count the run
 
 PHASE, TIME, WALL, GPU, TEMP, CLOCK, WORK, GPU_COUNTER = range(8)
 
@@ -189,6 +190,15 @@ def run_command(state, command, log_name):
     return elapsed
 
 
+def job_finished(args, state):
+    """True if the load ran to the end: the command exited with code 0, or all matmuls were done."""
+    if args.command:
+        return state.work_done == 1
+    if args.work:
+        return state.work_done >= args.work
+    return True
+
+
 def energy_wh(samples, phase, column):
     energy, duration, last = 0.0, 0.0, None
     for s1, s2 in zip(samples, samples[1:]):
@@ -354,7 +364,7 @@ def main():
     url = None if args.no_plug else f"http://{args.plug_ip}/rpc/Switch.GetStatus?id=0"
     if url and not plug_reachable(url):
         print(f"Could not reach the plug ({args.plug_ip}). Check the IP or run with --no-plug.")
-        return
+        sys.exit(1)
 
     run_id = f"{DEVICE}_{datetime.now(timezone.utc):%Y%m%d_%H%M%S}_{args.label}"
     file_name = f"run_{run_id}.csv"
@@ -373,6 +383,9 @@ def main():
     print_summary(args, state, file_name, run_id, elapsed, n, r)
     if elapsed:
         append_run_row(args, state, file_name, run_id, elapsed, start_utc, end_utc, r)
+    if not job_finished(args, state):
+        print(f"WARNING: the job did not finish; exit code {FAILED_EXIT_CODE}, so sweep.py does not count this run.")
+        sys.exit(FAILED_EXIT_CODE)
     sys.exit(BATTERY_EXIT_CODE if state.battery_active_s else 0)
 
 

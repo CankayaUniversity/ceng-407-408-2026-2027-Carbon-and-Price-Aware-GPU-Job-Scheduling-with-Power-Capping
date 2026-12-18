@@ -12,6 +12,7 @@ CONTROL_WORK = 1990
 CONTROL_HISTORY = "control_history.csv"
 PLAN_FIELDS = ["order", "label", "clock", "repeat", "status", "run_id"]
 BATTERY_EXIT_CODE = 3  # same value as in measure_run.py
+FAILED_EXIT_CODE = 4  # same value as in measure_run.py
 MAX_BATTERY_RUNS_IN_A_ROW = 2
 
 
@@ -45,6 +46,9 @@ def run_one(label, clock, work, plug_ip, command=None):
         result = subprocess.run([sys.executable, "measure_run.py", "--label", label, "--plug-ip", plug_ip, *load])
     finally:
         nvidia_smi("-rgc")
+    if result.returncode == FAILED_EXIT_CODE:
+        raise RuntimeError(f"Run {label}: the job did not finish (see its command log). "
+                           f"The run stays pending; find the cause and run the same command again.")
     if result.returncode not in (0, BATTERY_EXIT_CODE):
         raise RuntimeError(f"Run {label} failed (code {result.returncode})")
 
