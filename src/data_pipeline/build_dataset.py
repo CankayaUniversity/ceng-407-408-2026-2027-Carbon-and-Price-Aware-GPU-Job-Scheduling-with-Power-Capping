@@ -5,6 +5,7 @@ Method: see notebooks/EPIAS_eda.ipynb and notebooks/planned_ci_eda.ipynb.
 
 import pandas as pd
 
+import checks
 import raw_store
 from config import HOURLY_PATH, EMISSION_FACTORS, KGUP_TO_RTGEN
 
@@ -83,9 +84,9 @@ def report(hourly, gen):
 
 def main():
     disk = raw_store.scan_disk()
-    raw_store.check_manifest(disk)
-    end = raw_store.data_end(disk)
-    raw_store.check_gaps(disk, end)
+    checks.check_manifest(disk)
+    end = checks.data_end(disk)
+    checks.check_gaps(disk, end)
     print(f"dataset end: {end} (newest month complete for every call)")
     ptf, gen, ul = load("ptf", end), load("rt-gen", end), load("ren-ul-gen", end)
     kgup = load("kgup-v1", end)

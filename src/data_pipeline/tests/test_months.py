@@ -3,8 +3,9 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from raw_store import (call_months, data_end, expected_rows, istanbul_today,
-                       last_complete_month, months_to_fetch)
+from checks import data_end
+from raw_store import (call_months, expected_rows, istanbul_today, last_complete_month,
+                       months_to_fetch)
 from update import retry_wait
 
 TODAY = date(2026, 12, 9)

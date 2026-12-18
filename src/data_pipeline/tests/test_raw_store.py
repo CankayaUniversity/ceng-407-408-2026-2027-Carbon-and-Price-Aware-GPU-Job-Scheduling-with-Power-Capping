@@ -3,6 +3,7 @@ import os
 import pandas as pd
 import pytest
 
+import checks
 import raw_store
 from config import CALLS
 from fakes import month_frame
@@ -82,7 +83,7 @@ def test_atomic_write_leaves_no_temp_file_and_keeps_the_old_file_on_error(raw_di
 
 def test_fresh_clone_without_raw_files_points_to_hourly_parquet(raw_dir):
     with pytest.raises(SystemExit, match="committed data/processed/hourly.parquet"):
-        raw_store.check_manifest(raw_store.scan_disk())
+        checks.check_manifest(raw_store.scan_disk())
 
 
 def test_file_without_manifest_row_stops_the_build_until_the_manifest_is_rebuilt(raw_dir):
@@ -90,9 +91,9 @@ def test_file_without_manifest_row_stops_the_build_until_the_manifest_is_rebuilt
     raw_store.write_manifest()
     store(["2026-09"], ["ptf"])
     with pytest.raises(SystemExit, match="ptf 2026-09"):
-        raw_store.check_manifest(raw_store.scan_disk())
+        checks.check_manifest(raw_store.scan_disk())
     raw_store.write_manifest()
-    raw_store.check_manifest(raw_store.scan_disk())
+    checks.check_manifest(raw_store.scan_disk())
 
 
 def test_changed_file_stops_the_build(raw_dir):
@@ -100,14 +101,14 @@ def test_changed_file_stops_the_build(raw_dir):
     raw_store.write_manifest()
     save("ptf", SEP, month_frame("ptf", SEP, value=2.0))
     with pytest.raises(SystemExit, match="ptf 2026-09"):
-        raw_store.check_manifest(raw_store.scan_disk())
+        checks.check_manifest(raw_store.scan_disk())
 
 
 def test_missing_month_stops_the_build(raw_dir):
     store(["2026-08", "2026-09"])
     raw_store.month_path("rt-gen", pd.Period("2026-08", freq="M")).unlink()
     with pytest.raises(SystemExit, match=r"rt-gen: 2026-08\n"):
-        raw_store.check_gaps(raw_store.scan_disk(), SEP)
+        checks.check_gaps(raw_store.scan_disk(), SEP)
 
 
 def test_incomplete_older_month_stops_the_build(raw_dir):
@@ -117,7 +118,7 @@ def test_incomplete_older_month_stops_the_build(raw_dir):
     save("rt-gen", aug, month_frame("rt-gen", aug, rows=500))
     with pytest.raises(SystemExit, match=r"incomplete[\s\S]*rt-gen: 2026-08 \(500/744 rows\)"
                                          r"[\s\S]*update\.py"):
-        raw_store.check_gaps(raw_store.scan_disk(), SEP)
+        checks.check_gaps(raw_store.scan_disk(), SEP)
 
 
 def test_fetched_at_changes_only_when_the_values_change(raw_dir):
