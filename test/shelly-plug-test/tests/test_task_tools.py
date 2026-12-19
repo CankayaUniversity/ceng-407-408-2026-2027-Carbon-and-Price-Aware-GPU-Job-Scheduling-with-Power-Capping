@@ -17,7 +17,7 @@ from math import isclose
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 from evaluate_outputs import classification_metrics, parse_label, sentence_count
-from run_tasks import MAX_TOKENS, SUMMARIZE_PROMPT, SYNTH_PROMPT
+from run_tasks import MAX_TOKENS, SUMMARIZE_PROMPT, SYNTH_PROMPT, has_thinking
 
 LABELS = ["Debt collection", "Checking or savings account", "Credit card",
           "Money transfer, virtual currency, or money service", "Mortgage", "Vehicle loan or lease",
@@ -323,6 +323,14 @@ class TaskToolsTests(unittest.TestCase):
     def test_sentence_count(self):
         check_sentence_count()
 
+    def test_has_thinking(self):
+        """One check, shared by run_tasks.py, evaluate_outputs.py and run_benchmark.py."""
+        self.assertFalse(has_thinking({"output": "Mortgage", "reasoning_chars": 0}))
+        self.assertTrue(has_thinking({"output": "<think>hmm</think>Mortgage", "reasoning_chars": 0}))
+        self.assertTrue(has_thinking({"output": "<THINK>hmm</THINK>Mortgage", "reasoning_chars": 0}))
+        self.assertTrue(has_thinking({"output": "Mortgage", "reasoning_chars": 12}))
+
 
 if __name__ == "__main__":
     unittest.main()
+
