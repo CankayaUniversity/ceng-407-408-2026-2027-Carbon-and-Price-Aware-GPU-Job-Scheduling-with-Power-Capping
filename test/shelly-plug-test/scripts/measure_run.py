@@ -41,6 +41,7 @@ class RunState:
         self.power_limit_w = 0.0
         self.battery_active_s = 0
         self.stopped_hot = False  # True if the temperature limit stopped the matrix job
+        self.load_ended = False   # True once the load returned normally (not interrupted with Ctrl+C)
 
 
 def keep_awake():
@@ -174,6 +175,7 @@ def gpu_load(state, duration, target_work, fp16):
     elapsed = time.monotonic() - start
     del a, b, c
     cp.get_default_memory_pool().free_all_blocks()
+    state.load_ended = True
     return elapsed, n
 
 
@@ -189,12 +191,16 @@ def run_command(state, command, log_name):
         state.work_done = 1
     else:
         print(f"WARNING: command exited with code {result.returncode}, see {log_name}")
+    state.load_ended = True
     return elapsed
 
 
 def job_finished(args, state):
     """True if the load ran to the end: the command exited with code 0, all matmuls were done, or a
-    timed load ran for its whole duration (the temperature limit did not stop it)."""
+    timed load ran for its whole duration (the temperature limit did not stop it). A load interrupted
+    with Ctrl+C never finished."""
+    if not state.load_ended:
+        return False
     if args.command:
         return state.work_done == 1
     if args.work:
