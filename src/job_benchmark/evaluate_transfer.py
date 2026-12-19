@@ -173,15 +173,17 @@ def summarize(errors: pd.DataFrame) -> pd.DataFrame:
     """Errors at settings other than the benchmark's, on the estimates every method could make.
 
     `comparisons` counts those shared estimates; `unavailable` counts the estimates this method could
-    not make (they are left out for every method)."""
+    not make (they are left out for every method). A task with no shared estimate keeps its rows, with
+    0 comparisons and no errors, so its unavailable counts stay visible."""
     other = errors[~errors.same_setting]
     shared = other.groupby("comparison").available.transform("all")
+    unavailable = (~other.available).groupby([other.task, other.method]).sum()
     table = other[shared].assign(abs_error=other.error_pct.abs()).groupby(["task", "method"]).agg(
         median_abs_error_pct=("abs_error", "median"), p90_abs_error_pct=("abs_error", lambda e: e.quantile(0.9)),
         mean_error_pct=("error_pct", "mean"), interval_coverage_pct=("covered", lambda c: 100 * c.mean()),
-        comparisons=("comparison", "size"))
-    table["unavailable"] = (~other.available).groupby([other.task, other.method]).sum().reindex(table.index)
-    table["unavailable"] = table.unavailable.fillna(0).astype(int)
+        comparisons=("comparison", "size")).reindex(unavailable.index)
+    table["comparisons"] = table.comparisons.fillna(0).astype(int)
+    table["unavailable"] = unavailable.astype(int)
     table.loc[table.index.get_level_values("method") == "profile_only", "interval_coverage_pct"] = np.nan
     if "energy_error_pct" in other:
         energy = other[shared & other.energy_error_pct.notna()]

@@ -29,8 +29,8 @@ from transfer import (JOB_PROFILE, PROFILE_MODEL, estimate_all_settings, job_pro
                       load_hardware, load_power, run_to_run_sd, settings_of, unavailable_settings)
 
 sys.path.insert(0, str(job_profiler.SHELLY / "scripts"))
-from run_tasks import (MAX_TOKENS, REQUEST_DEFAULTS, load_labels, messages_for, read_jsonl,  # noqa: E402
-                       request_completion, wait_for_server)
+from run_tasks import (MAX_TOKENS, REQUEST_DEFAULTS, has_thinking, load_labels, messages_for,  # noqa: E402
+                       read_jsonl, request_completion, wait_for_server)
 
 
 def count_prompt_tokens(session, server_url, messages, timeout):
@@ -63,6 +63,16 @@ def job_prompt_tokens(session, server_url, prompts, sample_counts, timeout):
     return [counted[p["id"]] + offset for p in prompts], offset
 
 
+def checked_completion(session, server_url, payload, timeout):
+    """request_completion that stops on a thinking output: the task runs count such outputs as failed,
+    so a benchmark made of them would not describe the job."""
+    result = request_completion(session, server_url, payload, timeout)
+    if has_thinking(result):
+        raise SystemExit("The server returned thinking (<think> or reasoning_content), which the task runs "
+                         "count as failed. Start llama-server so that enable_thinking=false is applied.")
+    return result
+
+
 def benchmark(args):
     items = read_jsonl(args.input)
     labels_path = Path(args.labels) if args.labels else Path(args.input).with_name("labels.json")
@@ -89,11 +99,11 @@ def benchmark(args):
     started = time.perf_counter()
     with requests.Session() as session:
         for prompt in rng.sample(prompts, args.warmup):  # not measured: first requests are slower
-            request_completion(session, args.server_url, {**parameters, "messages": prompt["messages"]},
+            checked_completion(session, args.server_url, {**parameters, "messages": prompt["messages"]},
                                args.timeout)
         for prompt in sample:
             start = time.perf_counter()
-            result = request_completion(session, args.server_url,
+            result = checked_completion(session, args.server_url,
                                         {**parameters, "messages": prompt["messages"]}, args.timeout)
             wall_s = time.perf_counter() - start
             if result["prompt_ms"] == "" or result["predicted_ms"] == "":
