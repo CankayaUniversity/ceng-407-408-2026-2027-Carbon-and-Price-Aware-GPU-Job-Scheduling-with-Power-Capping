@@ -20,6 +20,7 @@ except ImportError:
 DEVICE = "pc-1"
 TEMP_LIMIT_C = 92
 BATTERY_EXIT_CODE = 3  # exit code when the battery was charging or discharging; sweep.py repeats such runs
+FAILED_EXIT_CODE = 4  # exit code when the job did not finish; sweep.py stops and does not count the run
 
 PHASE, TIME, WALL, GPU, TEMP, CLOCK, WORK, GPU_COUNTER = range(8)
 
@@ -39,6 +40,7 @@ class RunState:
         self.gpu_name = "?"
         self.power_limit_w = 0.0
         self.battery_active_s = 0
+        self.stopped_hot = False  # True if the temperature limit stopped the matrix job
 
 
 def keep_awake():
@@ -163,6 +165,7 @@ def gpu_load(state, duration, target_work, fp16):
             break
         if state.last_temp_c >= TEMP_LIMIT_C:
             print(f"GPU reached {TEMP_LIMIT_C} °C, load stopped.")
+            state.stopped_hot = True
             break
         for _ in range(10):
             c = a @ b
@@ -187,6 +190,16 @@ def run_command(state, command, log_name):
     else:
         print(f"WARNING: command exited with code {result.returncode}, see {log_name}")
     return elapsed
+
+
+def job_finished(args, state):
+    """True if the load ran to the end: the command exited with code 0, all matmuls were done, or a
+    timed load ran for its whole duration (the temperature limit did not stop it)."""
+    if args.command:
+        return state.work_done == 1
+    if args.work:
+        return state.work_done >= args.work
+    return not state.stopped_hot
 
 
 def energy_wh(samples, phase, column):
@@ -348,13 +361,25 @@ def append_run_row(args, state, file_name, run_id, elapsed, start_utc, end_utc, 
     print("Added one row to runs.csv.")
 
 
+def record_run(args, state, file_name, run_id, elapsed, start_utc, end_utc, r):
+    """Adds a finished run to runs.csv and returns the exit code. An unfinished job is not added to
+    runs.csv, so that it cannot be mistaken for a measurement; its log file stays for debugging."""
+    if not job_finished(args, state):
+        print(f"WARNING: the job did not finish, so the run is not added to runs.csv (its log {file_name} "
+              f"is kept); exit code {FAILED_EXIT_CODE}, so sweep.py does not count it.")
+        return FAILED_EXIT_CODE
+    if elapsed:
+        append_run_row(args, state, file_name, run_id, elapsed, start_utc, end_utc, r)
+    return BATTERY_EXIT_CODE if state.battery_active_s else 0
+
+
 def main():
     args = parse_args()
     keep_awake()
     url = None if args.no_plug else f"http://{args.plug_ip}/rpc/Switch.GetStatus?id=0"
     if url and not plug_reachable(url):
         print(f"Could not reach the plug ({args.plug_ip}). Check the IP or run with --no-plug.")
-        return
+        sys.exit(1)
 
     run_id = f"{DEVICE}_{datetime.now(timezone.utc):%Y%m%d_%H%M%S}_{args.label}"
     file_name = f"run_{run_id}.csv"
@@ -371,9 +396,7 @@ def main():
 
     r = compute_results(state.samples, url)
     print_summary(args, state, file_name, run_id, elapsed, n, r)
-    if elapsed:
-        append_run_row(args, state, file_name, run_id, elapsed, start_utc, end_utc, r)
-    sys.exit(BATTERY_EXIT_CODE if state.battery_active_s else 0)
+    sys.exit(record_run(args, state, file_name, run_id, elapsed, start_utc, end_utc, r))
 
 
 if __name__ == "__main__":
