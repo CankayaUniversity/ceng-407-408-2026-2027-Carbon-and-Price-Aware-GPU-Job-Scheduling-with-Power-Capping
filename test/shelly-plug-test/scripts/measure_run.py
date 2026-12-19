@@ -358,6 +358,18 @@ def append_run_row(args, state, file_name, run_id, elapsed, start_utc, end_utc, 
     print("Added one row to runs.csv.")
 
 
+def record_run(args, state, file_name, run_id, elapsed, start_utc, end_utc, r):
+    """Adds a finished run to runs.csv and returns the exit code. An unfinished job is not added to
+    runs.csv, so that it cannot be mistaken for a measurement; its log file stays for debugging."""
+    if not job_finished(args, state):
+        print(f"WARNING: the job did not finish, so the run is not added to runs.csv (its log {file_name} "
+              f"is kept); exit code {FAILED_EXIT_CODE}, so sweep.py does not count it.")
+        return FAILED_EXIT_CODE
+    if elapsed:
+        append_run_row(args, state, file_name, run_id, elapsed, start_utc, end_utc, r)
+    return BATTERY_EXIT_CODE if state.battery_active_s else 0
+
+
 def main():
     args = parse_args()
     keep_awake()
@@ -381,12 +393,7 @@ def main():
 
     r = compute_results(state.samples, url)
     print_summary(args, state, file_name, run_id, elapsed, n, r)
-    if elapsed:
-        append_run_row(args, state, file_name, run_id, elapsed, start_utc, end_utc, r)
-    if not job_finished(args, state):
-        print(f"WARNING: the job did not finish; exit code {FAILED_EXIT_CODE}, so sweep.py does not count this run.")
-        sys.exit(FAILED_EXIT_CODE)
-    sys.exit(BATTERY_EXIT_CODE if state.battery_active_s else 0)
+    sys.exit(record_run(args, state, file_name, run_id, elapsed, start_utc, end_utc, r))
 
 
 if __name__ == "__main__":

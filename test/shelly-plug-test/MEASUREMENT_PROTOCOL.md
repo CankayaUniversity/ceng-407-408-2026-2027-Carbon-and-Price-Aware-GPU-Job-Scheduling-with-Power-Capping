@@ -59,7 +59,7 @@ This protocol fixes how CO₂RE measures the energy of a GPU job, so that result
 |-|-|
 | Log gap > 5 s (missing rows) | run dropped automatically by `analyze_sweep.py`; repeat that run |
 | Plug missed readings > 5 s in a row | last value is held; keep the run if its energy is within the spread of the other repeats, and report it *(5 of 54 LLM task runs, longest gap 33 s)* |
-| The job does not finish (the command fails, or the GPU temperature limit stops the matrix job early) | `measure_run.py` exits with code 4; `sweep.py` stops and leaves the run pending; find the cause in the command log and run the same command again |
+| The job does not finish (the command fails, or the GPU temperature limit stops the matrix job early) | `measure_run.py` exits with code 4 and does not add the run to `runs.csv` (its log file is kept); `sweep.py` stops and leaves the run pending; find the cause in the command log and run the same command again |
 | Control run fails | no sweep; find the cause (battery, background program, room) and run it again |
 | Output differs from the full-speed reference | the run is not comparable; investigate before using the sweep |
 | Known disturbance during the sweep (screen, program, power plan) | repeat the **whole sweep** in one session with a new plan file; keep the old raw files and document why they are excluded |
