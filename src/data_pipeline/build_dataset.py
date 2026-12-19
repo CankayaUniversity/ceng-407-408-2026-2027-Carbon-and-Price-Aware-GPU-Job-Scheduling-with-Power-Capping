@@ -37,8 +37,9 @@ def align_hourly(gen, *others):
 def compute_generation(gen, ul):
     """Return licensed generation, unlicensed generation and emissions (tCO2) per hour."""
     src = gen[list(EMISSION_FACTORS)]
-    emission_t = (src * pd.Series(EMISSION_FACTORS)).sum(axis=1, min_count=1)
-    gen_licensed = src.sum(axis=1, min_count=1)
+    # One empty source makes the hour NaN instead of summing it as 0.
+    emission_t = (src * pd.Series(EMISSION_FACTORS)).sum(axis=1, min_count=src.shape[1])
+    gen_licensed = src.sum(axis=1, min_count=src.shape[1])
     gen_unlicensed = ul["toplam"]
     return gen_licensed, gen_unlicensed, emission_t
 
@@ -46,8 +47,9 @@ def compute_generation(gen, ul):
 def compute_planned_ci(kgup):
     """Planned carbon intensity from kgup-v1, over the sources it shares with rt-gen."""
     src = kgup.rename(columns=KGUP_TO_RTGEN)[list(KGUP_TO_RTGEN.values())]
-    emission_t = (src * pd.Series(EMISSION_FACTORS)[src.columns]).sum(axis=1, min_count=1)
-    return emission_t / src.sum(axis=1, min_count=1)
+    # One empty source makes the hour NaN instead of summing it as 0.
+    emission_t = (src * pd.Series(EMISSION_FACTORS)[src.columns]).sum(axis=1, min_count=src.shape[1])
+    return emission_t / src.sum(axis=1, min_count=src.shape[1])
 
 
 def build_hourly(ptf, gen, ul, ci_planned, index):

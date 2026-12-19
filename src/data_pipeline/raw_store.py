@@ -9,9 +9,12 @@ from pathlib import Path
 import pandas as pd
 import pyarrow.parquet as pq
 
-from config import START, CALL_START, CALLS, COLUMNS, RAW_DIR, MANIFEST_PATH, REVISION_MONTHS
+from config import (START, CALL_START, CALLS, COLUMNS, RAW_DIR, MANIFEST_PATH, REVISION_MONTHS,
+                    EMISSION_FACTORS, KGUP_TO_RTGEN)
 
 TZ = "Europe/Istanbul"
+# An empty cell here would be summed as 0 and undercount the hour.
+NOT_NULL = {"rt-gen": list(EMISSION_FACTORS), "kgup-v1": list(KGUP_TO_RTGEN)}
 MANIFEST_COLUMNS = ["call", "month", "fetched_at", "rows", "expected_rows", "sha256"]
 
 
@@ -92,6 +95,10 @@ def problem(call, month, df, old_rows):
         return "hours outside the month"
     if len(df) < old_rows:
         return f"{len(df)} rows, fewer than the {old_rows} on disk"
+    empty = [f"{c} ({df[c].isna().sum()} cells, first {hours[df[c].isna()].min():%Y-%m-%d %H:%M})"
+             for c in NOT_NULL.get(call, []) if df[c].isna().any()]
+    if empty:
+        return f"empty values in {', '.join(empty)}"
     return None
 
 
