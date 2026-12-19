@@ -29,8 +29,8 @@ from transfer import (JOB_PROFILE, PROFILE_MODEL, estimate_all_settings, job_pro
                       load_hardware, load_power, run_to_run_sd, settings_of, unavailable_settings)
 
 sys.path.insert(0, str(job_profiler.SHELLY / "scripts"))
-from run_tasks import (MAX_TOKENS, REQUEST_DEFAULTS, load_labels, messages_for, read_jsonl,  # noqa: E402
-                       request_completion, wait_for_server)
+from run_tasks import (MAX_TOKENS, REQUEST_DEFAULTS, has_thinking, load_labels, messages_for,  # noqa: E402
+                       read_jsonl, request_completion, wait_for_server)
 
 
 def count_prompt_tokens(session, server_url, messages, timeout):
@@ -67,7 +67,7 @@ def checked_completion(session, server_url, payload, timeout):
     """request_completion that stops on a thinking output: the task runs count such outputs as failed,
     so a benchmark made of them would not describe the job."""
     result = request_completion(session, server_url, payload, timeout)
-    if "<think>" in result["output"].casefold() or result["reasoning_chars"]:
+    if has_thinking(result):
         raise SystemExit("The server returned thinking (<think> or reasoning_content), which the task runs "
                          "count as failed. Start llama-server so that enable_thinking=false is applied.")
     return result

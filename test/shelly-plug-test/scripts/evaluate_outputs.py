@@ -10,7 +10,7 @@ from pathlib import Path
 
 import requests
 
-from run_tasks import (MAX_TOKENS, REQUEST_DEFAULTS, load_labels, messages_for,
+from run_tasks import (MAX_TOKENS, REQUEST_DEFAULTS, has_thinking, load_labels, messages_for,
                        positive_float, read_jsonl, request_completion)
 
 
@@ -110,7 +110,7 @@ def evaluate(args):
                         if args.model:
                             payload["model"] = args.model
                         result = request_completion(session, args.server_url, payload, args.timeout)
-                        if "<think>" in result["output"].casefold() or result["reasoning_chars"]:
+                        if has_thinking(result):
                             raise RuntimeError("Reclassification contains <think>")
                         predictions.append(parse_label(result["output"], labels))
                     except RuntimeError as exc:

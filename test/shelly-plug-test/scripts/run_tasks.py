@@ -70,6 +70,12 @@ def messages_for(task, item, labels=None):
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
+def has_thinking(result):
+    """True if a completion contains thinking (<think> or reasoning_content). The tasks run with
+    thinking off, so such an output counts as failed (run_tasks.py, evaluate_outputs.py, run_benchmark.py)."""
+    return "<think>" in result["output"].casefold() or bool(result["reasoning_chars"])
+
+
 def request_completion(session, server_url, payload, timeout):
     """Retry transport, HTTP, and malformed completion failures at most twice."""
     for attempt in range(RETRIES + 1):
@@ -164,7 +170,7 @@ def run(args):
             try:
                 row.update(request_completion(session, args.server_url,
                                               {**parameters, "messages": prompt["messages"]}, args.timeout))
-                if "<think>" in row["output"].casefold() or row["reasoning_chars"]:
+                if has_thinking(row):
                     n_think += 1
                     row["error"] = "Completion contains thinking (<think> or reasoning_content)"
             except RuntimeError as exc:
