@@ -156,8 +156,23 @@ class JobFinishedTest(unittest.TestCase):
         state.work_done = 1000
         self.assertTrue(measure_run.job_finished(self.args(work=1000), state))
 
-    def test_a_timed_load_always_finishes(self):
-        self.assertTrue(measure_run.job_finished(self.args(), measure_run.RunState()))
+    def timed_load(self, temp_c):
+        """Runs gpu_load for a timed load with a fake CuPy, the GPU at `temp_c`."""
+        state = measure_run.RunState()
+        state.last_temp_c = temp_c
+        with mock.patch.dict(sys.modules, {"cupy": mock.MagicMock()}), mock.patch("builtins.print"):
+            measure_run.gpu_load(state, duration=0.2, target_work=None, fp16=False)
+        return state
+
+    def test_a_timed_load_that_runs_its_duration_finishes(self):
+        state = self.timed_load(temp_c=60)
+        self.assertGreater(state.work_done, 0)
+        self.assertTrue(measure_run.job_finished(self.args(), state))
+
+    def test_a_timed_load_stopped_by_the_temperature_limit_is_not_finished(self):
+        state = self.timed_load(temp_c=measure_run.TEMP_LIMIT_C)
+        self.assertTrue(state.stopped_hot)
+        self.assertFalse(measure_run.job_finished(self.args(), state))
 
 
 class RecordRunTest(unittest.TestCase):
