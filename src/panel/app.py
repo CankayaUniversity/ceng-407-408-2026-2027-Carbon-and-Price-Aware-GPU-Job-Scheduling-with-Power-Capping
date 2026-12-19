@@ -13,6 +13,9 @@ from simulation_adapter import load_market
 from estimated_profiles import MODEL_PATH, TASK_LABELS, read_model, profile_fingerprint
 from estimated_ui import job_inputs, render_estimated_preview, select_task
 from calibration import CALIBRATION_FIELDS, validate_calibration, calibration_metadata, calibration_export
+from benchmark_profiles import benchmark_schedule_profile, benchmark_provenance, benchmark_export
+from benchmark_ui import (load_uploaded_benchmark, confirm_configuration, render_benchmark_inputs,
+                          render_benchmark_availability, render_benchmark_preview)
 from scheduling_data import (calculate, context_data, model_data, measured_schedule_profile,
                              estimated_schedule_rows, estimated_schedule_profile, submitted_profile)
 
@@ -222,10 +225,11 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
     profile_kind = "measured"
     active_version = profile_version
     if source_id == "pc-1":
-        profile_kind = st.radio("How would you like to define the job?", ["measured", "estimated"],
-                                format_func={"measured": "Use a measured workload", "estimated": "Estimate a new LLM job"}.__getitem__,
+        profile_kind = st.radio("How would you like to define the job?", ["measured", "estimated", "benchmark"],
+                                format_func={"measured": "Use a measured workload", "estimated": "Estimate a new LLM job",
+                                             "benchmark": "Import a quick benchmark"}.__getitem__,
                                 horizontal=True, key="profile_kind",
-                                help="Use an existing experiment or estimate a custom batch from token counts.")
+                                help="Use a measured experiment, estimate from token counts, or import an offline benchmark.")
     else:
         st.caption("New-job estimates are calibrated for PC-1 only. PC-2 supports measured workloads.")
     if profile_kind == "estimated":
@@ -237,6 +241,11 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
             return
         st.info(f"Estimate a custom batch on {source.label} ({source.llm_model}). "
                 "This does not run the model or control the GPU.")
+    elif profile_kind == "benchmark":
+        benchmark = load_uploaded_benchmark()
+        if benchmark is None or not confirm_configuration(benchmark, source):
+            return
+        active_version = benchmark["benchmark_sha256"]
     with st.expander("How do the six strategies differ?"):
         st.markdown("| Strategy | Decision |\n|---|---|\n" + "\n".join(
             f"| {label} | {STRATEGY_EXPLANATIONS[key]} |" for key, label in STRATEGY_LABELS.items()))
@@ -245,10 +254,9 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
     if max_day < min_day:
         st.warning("Insufficient historical market coverage.")
     else:
-        # Estimated controls need immediate feedback. Keep them outside forms so
-        # their state reaches the backend on every edit; only the run button
-        # starts a comparison. Measured controls retain their batched form.
-        controls = (st.container() if profile_kind == "estimated"
+        # Estimated and benchmark controls need immediate feedback. Only the
+        # run button starts a comparison. Measured controls retain their form.
+        controls = (st.container() if profile_kind != "measured"
                     else st.form(f"simulation_controls_{source_id}_{profile_kind}"))
         with controls:
             left, right = st.columns(2)
@@ -259,6 +267,10 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                         sim_job = select_task()
                         prompt_tokens, request_count = job_inputs(profiler_model, sim_job)
                         size = 1  # The profiler already estimates the entire batch.
+                    elif profile_kind == "benchmark":
+                        sim_job = benchmark["benchmark_task"]
+                        render_benchmark_inputs(benchmark, setting_label)
+                        size = 1  # The benchmark already estimates the entire batch.
                     else:
                         sim_job = st.selectbox("Measured workload", jobs, format_func=job_label,
                                                key=f"sim_job_{source_id}", help="Select a measured job from the chosen laptop.")
@@ -266,6 +278,8 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                                                help="Repeat the measured workload with linearly scaled runtime and energy.")
                     energy = st.radio("Energy basis", list(ENERGY_LABELS), format_func=energy_label,
                                       key="sim_energy", help="Choose energy above idle or all energy drawn at the wall.")
+                    benchmark_ready = (profile_kind != "benchmark"
+                                       or render_benchmark_availability(benchmark, energy, setting_label))
                 with st.container(border=True):
                     st.markdown("**2 · Time window**")
                     dates = st.columns(2)
@@ -299,8 +313,9 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                                                        help="Extra runtime reserved during planning, without changing historical scoring duration.")
                 plan_hour = advanced[2].number_input("Assumed KGÜP publication hour", 0, 23, 23,
                                                      help="Conservative local publication-hour assumption for the generation plan.")
-            submitted = (st.button("Run strategy comparison", type="primary", key="run_estimated_comparison")
-                         if profile_kind == "estimated"
+            submitted = (st.button("Run strategy comparison", type="primary", key=f"run_{profile_kind}_comparison",
+                                   disabled=not benchmark_ready)
+                         if profile_kind != "measured"
                          else st.form_submit_button("Run strategy comparison", type="primary"))
         if submitted:
             st.session_state.pop("comparison_result_v3", None)
@@ -317,19 +332,27 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                                           output_method=profiler_model["tasks"][sim_job]["output_method"],
                                           estimated_rows=rows, profile_sha256=profile_fingerprint(rows),
                                           **calibration_metadata(sim_job, prompt_tokens, request_count))
+                    elif profile_kind == "benchmark":
+                        profile = benchmark_schedule_profile(benchmark["benchmark_rows"], energy)
+                        provenance = dict(profile_source_id=source_id, gpu=source.gpu, llm_model=source.llm_model,
+                                          **benchmark_provenance(benchmark, energy))
                     else:
                         profile = measured_schedule_profile(profile_path, profile_version, sim_job, energy, size)
                         provenance = dict(source.metadata(sim_job), profile_sha256=source_hash(profile_path, profile_version))
                     days, summary = calculate(market, market_version, profile, params)
-                    current_version = (read_model(MODEL_PATH)[1] if profile_kind == "estimated"
-                                       else file_version(profile_path))
+                    if profile_kind == "estimated":
+                        current_version = read_model(MODEL_PATH)[1]
+                    elif profile_kind == "benchmark":
+                        current_version = benchmark["benchmark_sha256"]  # Immutable uploaded bytes.
+                    else:
+                        current_version = file_version(profile_path)
                 metadata = dict(params, timezone="Europe/Istanbul", profile_kind=profile_kind, **provenance,
                                 market_sha256=source_hash(MARKET_FILE, market_version))
                 metadata["run_id"] = run_identifier(metadata)
                 if (file_version(MARKET_FILE), current_version) != (market_version, active_version):
                     raise ValueError("Source data changed during the run. Run the comparison again.")
                 st.session_state.comparison_result_v3 = (params, days, summary, market_version, active_version, source_id, metadata)
-            except (ValueError, KeyError, OSError, ImportError, TypeError) as exc:
+            except (ValueError, KeyError, OSError, ImportError, TypeError, OverflowError) as exc:
                 st.error(f"Simulation could not run: {exc}")
         if "comparison_result_v3" in st.session_state and len(st.session_state.comparison_result_v3) == 7:
             params, days, summary, mv, pv, saved_source, metadata = st.session_state.comparison_result_v3
@@ -342,12 +365,20 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                     job_description = (f"Estimated · {TASK_LABELS[params['job']]} · {metadata['request_count']} requests"
                                        f" × {metadata['prompt_tokens_per_request']} input tokens")
                     st.warning("These scheduling outcomes use predicted runtime and energy, not measurements of this job. Deadlines are simulated, not guaranteed.")
+                elif profile_kind == "benchmark":
+                    job_description = (f"Benchmark estimate · {TASK_LABELS[params['job']]} · "
+                                       f"{metadata['request_count']} requests")
+                    st.warning("These outcomes use benchmark-based runtime and energy estimates. "
+                               "Energy is inferred from reference-task power, not measured for this job. "
+                               "Deadlines are simulated, not guaranteed.")
                 else:
                     job_description = f"Measured · {job_label(params['job'])} × {params['size']}"
                 st.caption(f"Results: {source.label} · {job_description} · {params['first_day']} to {params['last_day']} · {energy_label(params['energy'])} · {OBJECTIVE_LABELS[params['objective']]} · {CARBON_LABELS[params['carbon_info']]}")
                 st.caption(f"Run ID: {metadata['run_id']} · Results remain tied to the last submitted parameters, not unsaved form edits.")
                 if profile_kind == "estimated":
                     render_estimated_preview(metadata["estimated_rows"], metadata, setting_label)
+                elif profile_kind == "benchmark":
+                    render_benchmark_preview(metadata, params["energy"], setting_label)
                 with st.expander("Submitted run parameters and data fingerprints"):
                     st.json(json.loads(json.dumps(metadata, default=str)))
                 objective_unit = "kg CO₂" if params["objective"] == "carbon" else "TRY"
@@ -359,7 +390,7 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                 if best is None:
                     st.warning("No non-oracle strategy met every deadline in this run.")
                 else:
-                    st.success(f"{best.Strategy} had the lowest realized objective among strategies "
+                    st.success(f"{best.Strategy} had the lowest historical simulation objective among strategies "
                                "that met every deadline, excluding the hindsight reference.")
                     st.markdown("Compared with running immediately: " + "; ".join([
                         savings_phrase(best.cost_tl_saving_pct, "electricity cost"),
@@ -430,6 +461,8 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                 if profile_kind == "estimated":
                     export_identity.update(prompt_tokens_per_request=metadata["prompt_tokens_per_request"],
                                            request_count=metadata["request_count"], **calibration_export(metadata))
+                elif profile_kind == "benchmark":
+                    export_identity.update(energy_basis=params["energy"], **benchmark_export(metadata))
                 suffix = f"{source_id}_{metadata['run_id']}"
                 with a:
                     csv_button("Download daily results", days.assign(**export_identity), f"simulation_days_{suffix}.csv", "days_csv")
@@ -478,7 +511,8 @@ def render_assumptions():
 - The saved profiler is calibrated for PC-1 and its Qwen3.5-9B model only. Equal-sized sequential requests use learned output lengths and measured average power. Predictions at other batch sizes require independent validation. No automatic tokenization or document splitting is performed.
 - Batch sizes that differ from the measured task size have not been independently validated. Matching that size does not reproduce the heterogeneous measured prompts.
 - Input lengths outside the task's measured prompt range are extrapolations; being within the context limit does not imply measured accuracy. Even within the measured range, new documents and batch sizes are not guaranteed to have the same accuracy.
-- Estimated profiles have no measured sample SD. Output-limit runtime is an estimate, not a deadline guarantee. The scheduler uses expected duration with the selected safety margin; historical cost/carbon estimates are not physical validation.
+- Token-based estimates have no measured sample SD. Output-limit runtime is an estimate, not a deadline guarantee. The scheduler uses expected duration with the selected safety margin; historical cost/carbon estimates are not physical validation.
+- Imported quick benchmarks use point estimates and display the reported statistical intervals separately. The file does not authenticate the hardware or model; use only matching PC-1 benchmarks. The sample is extra work, and its elapsed time, energy, cost and carbon are excluded from historical comparisons.
 
 **Historical scheduling**
 
