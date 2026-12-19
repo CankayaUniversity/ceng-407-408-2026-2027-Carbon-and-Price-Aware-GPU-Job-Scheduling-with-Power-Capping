@@ -1,4 +1,4 @@
-"""Tests for how sweep.py handles runs in which the battery was charging or discharging; no GPU or plug needed."""
+"""Tests for how sweep.py handles battery-affected and unfinished runs; no GPU or plug needed."""
 
 import subprocess
 import sys
@@ -42,6 +42,15 @@ class RunOneTest(unittest.TestCase):
         _, battery = self.run_with_exit_code(sweep.BATTERY_EXIT_CODE)
         self.assertTrue(battery)
 
+    def test_unfinished_job_stops_the_sweep(self):
+        with self.assertRaisesRegex(RuntimeError, "did not finish"):
+            self.run_with_exit_code(sweep.FAILED_EXIT_CODE)
+
+    def test_exit_codes_match_measure_run(self):
+        import measure_run
+        self.assertEqual(sweep.BATTERY_EXIT_CODE, measure_run.BATTERY_EXIT_CODE)
+        self.assertEqual(sweep.FAILED_EXIT_CODE, measure_run.FAILED_EXIT_CODE)
+
     def test_other_exit_codes_still_stop_the_sweep(self):
         with self.assertRaises(RuntimeError):
             self.run_with_exit_code(1)
@@ -67,6 +76,28 @@ class RunPlanTest(unittest.TestCase):
         plan = self.run_plan([False, True, False], ["a", "b", "c"])
         self.assertEqual([p["status"] for p in plan], ["done", "pending", "done"])
         self.assertEqual(plan[1]["run_id"], "")
+
+    def test_unfinished_job_stays_pending(self):
+        plan = plan_rows("a", "b", "c")
+        results = iter([(fake_row("a"), False), RuntimeError("Run b: the job did not finish")])
+
+        def next_result(*args, **kwargs):
+            result = next(results)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        args = types.SimpleNamespace(reference=4.74, tolerance=5.0, plug_ip="<plug>", force=False,
+                                     command="job", work=10)
+        with tempfile.TemporaryDirectory() as folder:
+            args.plan = str(Path(folder) / "plan.csv")
+            with mock.patch.object(sweep, "control_run", return_value=True), \
+                    mock.patch.object(sweep, "run_one", side_effect=next_result), \
+                    mock.patch.object(sweep, "nvidia_smi", return_value=(0, "")), \
+                    mock.patch("builtins.print"), \
+                    self.assertRaises(RuntimeError):
+                sweep.run_plan(args, plan, list(plan[1:]))
+        self.assertEqual([p["status"] for p in plan], ["pending", "pending", "pending"])
 
     def test_two_battery_runs_in_a_row_stop_the_sweep(self):
         plan = self.run_plan([True, True, False], ["a", "b", "c"])
