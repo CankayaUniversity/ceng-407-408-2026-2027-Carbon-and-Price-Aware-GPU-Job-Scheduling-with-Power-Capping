@@ -151,6 +151,7 @@ class JobFinishedTest(unittest.TestCase):
 
     def test_matrix_job_must_reach_its_work_target(self):
         state = measure_run.RunState()
+        state.load_ended = True
         state.work_done = 990
         self.assertFalse(measure_run.job_finished(self.args(work=1000), state))
         state.work_done = 1000
@@ -169,6 +170,19 @@ class JobFinishedTest(unittest.TestCase):
         self.assertGreater(state.work_done, 0)
         self.assertTrue(measure_run.job_finished(self.args(), state))
 
+    def test_a_load_interrupted_with_ctrl_c_is_not_finished(self):
+        args = types.SimpleNamespace(command=None, work=None, duration=60, cool_below=0, idle=0, cpu=False,
+                                     fp16=False, label="full_r1")
+        state = measure_run.RunState()
+        with mock.patch.object(measure_run, "gpu_load", side_effect=KeyboardInterrupt), \
+                mock.patch("builtins.print"):
+            elapsed = measure_run.run_phases(args, state, "x")[0]
+        self.assertIsNone(elapsed)
+        self.assertFalse(measure_run.job_finished(args, state))
+        with mock.patch("builtins.print"):
+            code = measure_run.record_run(args, state, "run_x.csv", "x", elapsed, None, None, {})
+        self.assertEqual(code, measure_run.FAILED_EXIT_CODE)
+
     def test_a_timed_load_stopped_by_the_temperature_limit_is_not_finished(self):
         state = self.timed_load(temp_c=measure_run.TEMP_LIMIT_C)
         self.assertTrue(state.stopped_hot)
@@ -182,6 +196,7 @@ class RecordRunTest(unittest.TestCase):
         """Calls record_run in an empty folder (runs.csv is written to the working folder)."""
         state = measure_run.RunState()
         state.work_done = work_done
+        state.load_ended = True
         args = types.SimpleNamespace(command="job", work=None, label="full_r1", cpu=False)
         start = measure_run.datetime.now(measure_run.timezone.utc)
         here = os.getcwd()
