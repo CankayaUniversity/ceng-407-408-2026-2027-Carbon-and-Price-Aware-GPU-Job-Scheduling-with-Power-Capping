@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 
 import build_dataset
-from config import EMISSION_FACTORS
+from config import EMISSION_FACTORS, KGUP_TO_RTGEN
 
 HOURS = pd.date_range("2026-09-01", periods=48, freq="h", tz="Europe/Istanbul")
 
@@ -35,3 +35,13 @@ def test_complete_data_gives_the_same_result_as_before():
     pd.testing.assert_series_equal(hourly["gen_licensed_mwh"], gen_licensed, check_names=False)
     pd.testing.assert_series_equal(hourly["ci"], emission_t / (gen_licensed + 1000.0),
                                    check_names=False)
+
+
+def test_one_empty_fuel_makes_the_planned_hour_nan():
+    rng = np.random.default_rng(0)
+    kgup = pd.DataFrame(rng.uniform(0, 5000, (len(HOURS), len(KGUP_TO_RTGEN))),
+                        index=HOURS, columns=list(KGUP_TO_RTGEN))
+    kgup.loc[HOURS[3], "dogalgaz"] = np.nan
+    ci_planned = build_dataset.compute_planned_ci(kgup)
+    assert np.isnan(ci_planned[HOURS[3]])
+    assert ci_planned.drop(HOURS[3]).notna().all()
