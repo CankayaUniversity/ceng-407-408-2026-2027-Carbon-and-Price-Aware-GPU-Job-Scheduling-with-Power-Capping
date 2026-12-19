@@ -40,6 +40,7 @@ class RunState:
         self.gpu_name = "?"
         self.power_limit_w = 0.0
         self.battery_active_s = 0
+        self.stopped_hot = False  # True if the temperature limit stopped the matrix job
 
 
 def keep_awake():
@@ -164,6 +165,7 @@ def gpu_load(state, duration, target_work, fp16):
             break
         if state.last_temp_c >= TEMP_LIMIT_C:
             print(f"GPU reached {TEMP_LIMIT_C} °C, load stopped.")
+            state.stopped_hot = True
             break
         for _ in range(10):
             c = a @ b
@@ -191,12 +193,13 @@ def run_command(state, command, log_name):
 
 
 def job_finished(args, state):
-    """True if the load ran to the end: the command exited with code 0, or all matmuls were done."""
+    """True if the load ran to the end: the command exited with code 0, all matmuls were done, or a
+    timed load ran for its whole duration (the temperature limit did not stop it)."""
     if args.command:
         return state.work_done == 1
     if args.work:
         return state.work_done >= args.work
-    return True
+    return not state.stopped_hot
 
 
 def energy_wh(samples, phase, column):
