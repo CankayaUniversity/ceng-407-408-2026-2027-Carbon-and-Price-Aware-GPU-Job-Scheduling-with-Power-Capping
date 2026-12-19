@@ -1,6 +1,7 @@
 """Tests for the battery columns and the sleep blocking in measure_run.py; no GPU, plug or battery needed."""
 
 import csv
+import os
 import sys
 import tempfile
 import threading
@@ -157,6 +158,37 @@ class JobFinishedTest(unittest.TestCase):
 
     def test_a_timed_load_always_finishes(self):
         self.assertTrue(measure_run.job_finished(self.args(), measure_run.RunState()))
+
+
+class RecordRunTest(unittest.TestCase):
+    RESULT = {"idle_w": 25.0, "wall_wh": 5.0, "above_idle_wh": 2.0, "gpu_wh": 3.0, "max_temp_c": 70}
+
+    def record(self, work_done):
+        """Calls record_run in an empty folder (runs.csv is written to the working folder)."""
+        state = measure_run.RunState()
+        state.work_done = work_done
+        args = types.SimpleNamespace(command="job", work=None, label="full_r1", cpu=False)
+        start = measure_run.datetime.now(measure_run.timezone.utc)
+        here = os.getcwd()
+        with tempfile.TemporaryDirectory() as folder, mock.patch("builtins.print"):
+            os.chdir(folder)
+            try:
+                code = measure_run.record_run(args, state, "run_x.csv", "x", 120.0, start, start, self.RESULT)
+                runs = Path("runs.csv")
+                rows = list(csv.DictReader(runs.open(encoding="utf-8"))) if runs.exists() else []
+            finally:
+                os.chdir(here)
+        return code, rows
+
+    def test_an_unfinished_job_is_not_added_to_runs_csv(self):
+        code, rows = self.record(work_done=0)
+        self.assertEqual(code, measure_run.FAILED_EXIT_CODE)
+        self.assertEqual(rows, [])
+
+    def test_a_finished_job_is_added_to_runs_csv(self):
+        code, rows = self.record(work_done=1)
+        self.assertEqual(code, 0)
+        self.assertEqual([row["run_id"] for row in rows], ["x"])
 
 
 class KeepAwakeTest(unittest.TestCase):
