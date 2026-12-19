@@ -37,8 +37,9 @@ def align_hourly(gen, *others):
 def compute_generation(gen, ul):
     """Return licensed generation, unlicensed generation and emissions (tCO2) per hour."""
     src = gen[list(EMISSION_FACTORS)]
-    emission_t = (src * pd.Series(EMISSION_FACTORS)).sum(axis=1, min_count=1)
-    gen_licensed = src.sum(axis=1, min_count=1)
+    # One empty source makes the hour NaN instead of summing it as 0.
+    emission_t = (src * pd.Series(EMISSION_FACTORS)).sum(axis=1, min_count=src.shape[1])
+    gen_licensed = src.sum(axis=1, min_count=src.shape[1])
     gen_unlicensed = ul["toplam"]
     return gen_licensed, gen_unlicensed, emission_t
 

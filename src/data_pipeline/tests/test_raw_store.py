@@ -142,3 +142,13 @@ def test_sha256_ignores_int_vs_float_but_not_values():
     changed = as_float.copy()
     changed.loc[5, "price"] = 0.1
     assert raw_store.data_sha256(changed) != raw_store.data_sha256(as_float)
+
+
+def test_empty_fuel_value_keeps_the_file(raw_dir):
+    store(["2026-09"], ["rt-gen"])
+    bad = month_frame("rt-gen", SEP, value=2.0)
+    bad.loc[[5, 9], "lignite"] = None
+    bad.loc[30, "total"] = None
+    assert save("rt-gen", SEP, bad) == ("empty values in total (1 cells, first 2026-09-02 06:00), "
+                                        "lignite (2 cells, first 2026-09-01 05:00)")
+    assert (pd.read_parquet(raw_store.month_path("rt-gen", SEP))["lignite"] == 1.0).all()
