@@ -148,7 +148,21 @@ def test_empty_fuel_value_keeps_the_file(raw_dir):
     store(["2026-09"], ["rt-gen"])
     bad = month_frame("rt-gen", SEP, value=2.0)
     bad.loc[[5, 9], "lignite"] = None
-    bad.loc[30, "total"] = None
-    assert save("rt-gen", SEP, bad) == ("empty values in total (1 cells, first 2026-09-02 06:00), "
-                                        "lignite (2 cells, first 2026-09-01 05:00)")
+    assert save("rt-gen", SEP, bad) == "empty values in lignite (2 cells, first 2026-09-01 05:00)"
     assert (pd.read_parquet(raw_store.month_path("rt-gen", SEP))["lignite"] == 1.0).all()
+
+
+def test_empty_kgup_fuel_value_keeps_the_file(raw_dir):
+    store(["2026-09"], ["kgup-v1"])
+    bad = month_frame("kgup-v1", SEP, value=2.0)
+    bad.loc[30, "dogalgaz"] = None
+    assert save("kgup-v1", SEP, bad) == "empty values in dogalgaz (1 cells, first 2026-09-02 06:00)"
+    assert (pd.read_parquet(raw_store.month_path("kgup-v1", SEP))["dogalgaz"] == 1.0).all()
+
+
+@pytest.mark.parametrize("column", ["total", "importExport"])
+def test_empty_total_or_import_export_is_saved(raw_dir, column):
+    df = month_frame("rt-gen", SEP)
+    df.loc[30, column] = None
+    assert save("rt-gen", SEP, df) is None
+    assert pd.read_parquet(raw_store.month_path("rt-gen", SEP))[column].isna().sum() == 1

@@ -10,11 +10,11 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from config import (START, CALL_START, CALLS, COLUMNS, RAW_DIR, MANIFEST_PATH, REVISION_MONTHS,
-                    EMISSION_FACTORS)
+                    EMISSION_FACTORS, KGUP_TO_RTGEN)
 
 TZ = "Europe/Istanbul"
 # An empty cell here would be summed as 0 and undercount the hour.
-NOT_NULL = {"rt-gen": ["total", "importExport", *EMISSION_FACTORS]}
+NOT_NULL = {"rt-gen": list(EMISSION_FACTORS), "kgup-v1": list(KGUP_TO_RTGEN)}
 MANIFEST_COLUMNS = ["call", "month", "fetched_at", "rows", "expected_rows", "sha256"]
 
 
