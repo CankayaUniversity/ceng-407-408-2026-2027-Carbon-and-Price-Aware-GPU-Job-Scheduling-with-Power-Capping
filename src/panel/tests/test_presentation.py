@@ -103,3 +103,18 @@ def test_quantity_does_not_hide_nonzero_small_difference():
     from presentation import quantity
     assert float(quantity(.0000001)) > 0
     assert quantity(np.nan) == "N/A"
+
+
+@pytest.mark.parametrize("value,reference,unit,expected", [
+    (15.79, 37.99, "kuruş", ("-58.4% lower", "inverse", "22.2 kuruş less")),
+    (120, 100, "s", ("+20.0% higher", "inverse", "20 s more")),
+    (0, 100, "Wh", ("-100.0% lower", "inverse", "100 Wh less")),
+    (100, 100, "Wh", ("No change", "off", "Same as reference")),
+    (1, 0, "TRY", ("+1 TRY", "inverse", "1 TRY more · percentage unavailable")),
+    (-2, -1, "TRY", ("-1 TRY", "inverse", "1 TRY less · percentage unavailable")),
+    (np.nan, 1, "Wh", ("Comparison unavailable", "off", "Comparison unavailable")),
+    (np.inf, 1, "Wh", ("Comparison unavailable", "off", "Comparison unavailable")),
+])
+def test_comparison_change_highlights_gains_and_losses(value, reference, unit, expected):
+    from presentation import comparison_change
+    assert comparison_change(value, reference, unit) == expected

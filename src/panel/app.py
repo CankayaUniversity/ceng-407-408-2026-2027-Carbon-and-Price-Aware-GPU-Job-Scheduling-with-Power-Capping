@@ -21,8 +21,8 @@ from scheduling_data import (calculate, context_data, model_data, measured_sched
 
 from presentation import (CARBON_LABELS, ENERGY_LABELS, OBJECTIVE_LABELS, STRATEGY_LABELS,
                           STRATEGY_EXPLANATIONS, best_feasible_strategy, energy_label,
-                          job_label, market_day, savings_phrase, annual_hourly_market,
-                          result_scale, quantity)
+                          job_label, market_day, annual_hourly_market,
+                          result_scale, quantity, comparison_change)
 
 @st.cache_data(show_spinner=False)
 def market_data(version):
@@ -146,6 +146,15 @@ def render_market_tab(market):
             column.altair_chart(chart, width="stretch")
 
 
+def render_comparison_metric(column, label, value, reference, unit, baseline_label):
+    delta, color, detail = comparison_change(value, reference, unit)
+    with column.container(border=True):
+        st.metric(label, f"{quantity(value)} {unit}", delta=delta,
+                  delta_color=color, delta_arrow="off" if color == "off" else "auto")
+        st.caption(f"{baseline_label}: {quantity(reference)} {unit}")
+        st.markdown(f"**{detail}**")
+
+
 def render_gpu_tab(source, profiles, profile_version):
     source_id, profile_path = source.id, source.path
     jobs = sorted(profiles.job.unique())
@@ -174,17 +183,18 @@ def render_gpu_tab(source, profiles, profile_version):
         comparison["pareto_efficient"] = pareto_mask(comparison)
         lowest = comparison.loc[comparison.selected_energy_wh.idxmin()]
         fastest = comparison.loc[comparison.duration_s.idxmin()]
+        full = comparison.loc[comparison.setting == "full"].iloc[0]
+        st.markdown(f"**Lowest-energy setting: {setting_label(lowest.setting)}**")
         a, b = st.columns(2)
-        a.metric("Lowest mean energy", f"{lowest.selected_energy_wh:.3f} Wh")
-        a.caption(setting_label(lowest.setting))
-        b.metric("Shortest mean runtime", f"{fastest.duration_s:.1f} s")
-        b.caption(setting_label(fastest.setting))
-        st.caption(f"{len(comparison)} tested settings. Small differences may reflect measurement variability. "
+        render_comparison_metric(a, "Mean energy", lowest.selected_energy_wh,
+                                 full.selected_energy_wh, "Wh", "Full speed")
+        render_comparison_metric(b, "Mean runtime", lowest.duration_s,
+                                 full.duration_s, "s", "Full speed")
+        st.caption(f"Fastest measured mean: {quantity(fastest.duration_s)} s at "
+                   f"{setting_label(fastest.setting)}. {len(comparison)} tested settings. "
+                   "Both cards refer to the lowest-energy setting, not necessarily the fastest one. "
+                   "Small differences may reflect measurement variability. "
                    "Error bars show mean ± one sample standard deviation.")
-        if pd.notna(lowest.energy_saving_pct):
-            st.caption(f"Compared with full speed, {setting_label(lowest.setting)} had "
-                       f"{savings_phrase(lowest.energy_saving_pct, 'energy use')} and "
-                       f"{savings_phrase(-lowest.runtime_change_pct, 'runtime')} (measured means).")
         a, b = st.columns(2)
         with a:
             st.subheader("Execution time")
@@ -421,18 +431,18 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                 else:
                     st.success(f"{best.Strategy} had the lowest historical simulation objective among strategies "
                                "that met every deadline, excluding the hindsight reference.")
+                    st.markdown(f"**{best.Strategy} vs Immediate**")
+                    st.caption("Green reductions and red increases compare simulated totals with the immediate-start baseline.")
                     cards = st.columns(4)
                     for card, (field, _, title) in zip(cards[:3], metrics):
                         factor, unit = scales[field]
-                        value, reference = best[field] * factor, baseline[field] * factor
-                        delta = reference - value
-                        card.metric(title, f"{quantity(value)} {unit}")
-                        card.caption(f"Immediate: {quantity(reference)} {unit}")
-                        difference = (f"{quantity(abs(delta))} {unit} " + ("less" if delta > 0 else "more")
-                                      if delta else "No difference")
-                        card.caption(difference + " · " + savings_phrase(best[f"{field}_saving_pct"], title.lower()))
-                    cards[3].metric("Deadlines met", f"{int(best.days - best.missed)}/{int(best.days)}",
-                                    help="Jobs completed within the requested window, out of simulated days.")
+                        render_comparison_metric(card, title, best[field] * factor,
+                                                 baseline[field] * factor, unit, "Immediate")
+                    with cards[3].container(border=True):
+                        st.metric("Deadlines met", f"{int(best.days - best.missed)}/{int(best.days)}",
+                                  help="Jobs completed within the requested window, out of simulated days.")
+                        st.caption(f"Immediate: {int(baseline.days - baseline.missed)}/{int(baseline.days)}")
+                        st.write("All simulated deadlines met")
                 if shown.missed.gt(0).any():
                     st.warning("Some jobs missed deadlines. Their costs are still included in totals; do not treat those strategies as feasible recommendations.")
                 with st.expander("Compare all six strategies", expanded=True):
@@ -442,9 +452,14 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                         scaled = shown.assign(display_value=shown[field] * factor)
                         column.altair_chart(strategy_chart(scaled, "display_value", f"{title} ({unit})"), width="stretch")
                 summary_ui = shown.assign(energy_wh=shown.energy_kwh * 1000, carbon_g=shown.carbon_kg * 1000)[["Strategy", "days", "missed", "cost_tl", "carbon_g", "energy_wh", "objective", "cost_tl_saving_pct", "carbon_kg_saving_pct", "energy_kwh_saving_pct", "objective_saving_pct"]].rename(columns={"days": "Days", "missed": "Missed", "cost_tl": "Cost (TRY)", "carbon_g": "CO₂ (g)", "energy_wh": "Energy (Wh)", "objective": "Objective", "cost_tl_saving_pct": "Cost saving (%)", "carbon_kg_saving_pct": "CO₂ saving (%)", "energy_kwh_saving_pct": "Energy saving (%)", "objective_saving_pct": "Objective saving (%)"})
+                for field, label in (("cost_tl", "Cost saving (%)"), ("carbon_kg", "CO₂ saving (%)"),
+                                     ("energy_kwh", "Energy saving (%)"), ("objective", "Objective saving (%)")):
+                    if baseline[field] <= 0:
+                        summary_ui[label] = float("nan")
                 with st.expander("Strategy totals and percentages (table)"):
                     st.dataframe(summary_ui.rename(columns={"Objective": f"Objective ({objective_unit})"}).round(4), hide_index=True)
-                    st.caption("Savings are relative to Immediate; negative values are increases.")
+                    st.caption("Savings are relative to Immediate; negative values are increases. "
+                               "Percentages are unavailable for non-positive baselines.")
                 st.subheader("Daily scheduling decisions")
                 chosen = st.selectbox("Arrival date in results", sorted(days.day.unique()), key=f"result_day_{metadata['run_id']}")
                 daily = days.loc[days.day == chosen].copy()

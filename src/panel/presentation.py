@@ -1,6 +1,8 @@
 """Display-only helpers for the research dashboard; internal IDs stay stable."""
 from __future__ import annotations
 
+import math
+
 import pandas as pd
 
 JOB_LABELS = {
@@ -108,3 +110,27 @@ def result_scale(values: pd.Series, metric: str) -> tuple[float, str]:
 def quantity(value: float) -> str:
     """Show small non-zero quantities without rounding them to zero."""
     return f"{value:,.4g}" if pd.notna(value) else "N/A"
+
+
+def comparison_change(value: float, reference: float, unit: str) -> tuple[str, str, str]:
+    """Return a signed display delta, colour policy and absolute comparison.
+
+    A decrease in cost, energy, carbon or runtime is beneficial. Percentages
+    require a positive baseline; zero/negative baselines use absolute changes.
+    """
+    if not math.isfinite(value) or not math.isfinite(reference):
+        return "Comparison unavailable", "off", "Comparison unavailable"
+    change = value - reference
+    if change == 0:
+        return "No change", "off", "Same as reference"
+    sign = "+" if change > 0 else "-"
+    magnitude = quantity(abs(change))
+    direction = "more" if change > 0 else "less"
+    detail = f"{magnitude} {unit} {direction}"
+    if reference <= 0:
+        return f"{sign}{magnitude} {unit}", "inverse", detail + " · percentage unavailable"
+    percent = abs(change / reference * 100)
+    if not math.isfinite(percent) or percent == 0:
+        return f"{sign}{magnitude} {unit}", "inverse", detail + " · percentage unavailable"
+    formatted = f"{percent:.1f}" if percent >= 0.1 else f"{percent:.2g}"
+    return f"{sign}{formatted}% {'higher' if change > 0 else 'lower'}", "inverse", detail

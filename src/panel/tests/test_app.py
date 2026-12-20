@@ -80,6 +80,27 @@ def test_default_comparison_covers_seven_days(app):
     assert any("Totals for 7 simulated job arrivals" in item.value for item in app.caption)
 
 
+def test_comparison_metrics_show_baseline_changes(app):
+    from presentation import best_feasible_strategy, comparison_change, result_scale
+    submit(app)
+    assert_healthy(app)
+    _, _, summary, *_ = app.session_state["comparison_result_v3"]
+    shown = summary.reset_index()
+    best = best_feasible_strategy(shown)
+    assert best is not None
+    reference = shown.loc[shown.strategy == "immediate"].iloc[0]
+    for field, kind, title in (("cost_tl", "cost", "Electricity cost"),
+                               ("carbon_kg", "carbon", "Estimated CO₂"),
+                               ("energy_kwh", "energy", "Energy used")):
+        factor, unit = result_scale(shown[field], kind)
+        value = best[field] * factor
+        baseline = reference[field] * factor
+        expected, _, _ = comparison_change(value, baseline, unit)
+        assert by_label(app.metric, title).delta == expected
+    assert by_label(app.metric, "Mean energy").delta
+    assert by_label(app.metric, "Mean runtime").delta
+
+
 def test_dashboard_loads_and_switches_workloads(app):
     assert app.title[0].value == "CO₂RE"
     assert {tab.label for tab in app.tabs} == {"Market data", "GPU profiles", "Scheduling comparison"}
