@@ -227,9 +227,9 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
     if source_id == "pc-1":
         profile_kind = st.radio("How would you like to define the job?", ["measured", "estimated", "benchmark"],
                                 format_func={"measured": "Use a measured workload", "estimated": "Estimate a new LLM job",
-                                             "benchmark": "Import a quick benchmark"}.__getitem__,
+                                             "benchmark": "Use a sample measurement"}.__getitem__,
                                 horizontal=True, key="profile_kind",
-                                help="Use a measured experiment, estimate from token counts, or import an offline benchmark.")
+                                help="Use a measured experiment, estimate from token counts, or use a previously measured sample.")
     else:
         st.caption("New-job estimates are calibrated for PC-1 only. PC-2 supports measured workloads.")
     if profile_kind == "estimated":
@@ -343,7 +343,7 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                     if profile_kind == "estimated":
                         current_version = read_model(MODEL_PATH)[1]
                     elif profile_kind == "benchmark":
-                        current_version = benchmark["benchmark_sha256"]  # Immutable uploaded bytes.
+                        current_version = benchmark["benchmark_sha256"]  # Immutable bytes read from upload or local result.
                     else:
                         current_version = file_version(profile_path)
                 metadata = dict(params, timezone="Europe/Istanbul", profile_kind=profile_kind, **provenance,

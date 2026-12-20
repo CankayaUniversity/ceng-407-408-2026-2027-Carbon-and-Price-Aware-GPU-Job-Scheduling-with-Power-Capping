@@ -4,21 +4,31 @@ import pandas as pd
 import streamlit as st
 
 from benchmark_profiles import MAX_UPLOAD_BYTES, benchmark_export, read_benchmark, selected_rows
+from benchmark_files import RUNS_DIR, latest_benchmark
 from estimated_profiles import TASK_LABELS
 from simulation_adapter import ENERGY_COLUMNS
 
 
 def load_uploaded_benchmark():
-    st.caption("Generate the JSON with the quick job benchmark and --setting. "
-               "The dashboard does not run inference or contact a server.")
-    uploaded = st.file_uploader("Benchmark result JSON", type=["json"], key="benchmark_file", max_upload_size=5,
-                                help="Select a generated benchmark JSON (maximum 5 MiB).")
-    if uploaded is None:
-        return None
+    st.caption("A short sample of requests is measured outside the dashboard to estimate the full job. "
+               "The panel reads the saved result; it does not run the benchmark.")
+    uploaded = st.file_uploader("Upload a different benchmark result (optional)", type=["json"],
+                                key="benchmark_file", max_upload_size=5,
+                                help="A JSON result generated with --setting (maximum 5 MiB).")
     try:
-        if uploaded.size > MAX_UPLOAD_BYTES:
-            raise ValueError("Benchmark JSON must be at most 5 MiB.")
-        return read_benchmark(uploaded.getvalue())
+        if uploaded is not None:
+            if uploaded.size > MAX_UPLOAD_BYTES:
+                raise ValueError("Benchmark JSON must be at most 5 MiB.")
+            return read_benchmark(uploaded.getvalue())
+        name, result, rejected = latest_benchmark(RUNS_DIR)
+        if rejected:
+            st.warning(f"Skipped {rejected} unreadable or invalid local benchmark result(s).")
+        if result is None:
+            st.info("No usable benchmark result found in src/job_benchmark/runs/. "
+                    "Run the benchmark CLI first or upload a saved result.")
+        else:
+            st.caption(f"Using the latest usable local result: {name}")
+        return result
     except ValueError as exc:
         st.error(str(exc))
         return None

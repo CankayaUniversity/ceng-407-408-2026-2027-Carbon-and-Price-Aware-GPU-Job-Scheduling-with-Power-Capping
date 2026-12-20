@@ -74,7 +74,7 @@ See the [job profiler documentation](src/job_profiler/README.md) for training, p
 
 ### Quick Job Benchmark
 
-The [job benchmark](src/job_benchmark/README.md) estimates a new LLM batch from sampled requests using a running llama-server and the matching GPU profile. Generate the result with `--setting` to include per-setting duration and energy estimates. Import the resulting JSON in the dashboard as described in the [panel documentation](src/panel/README.md#importing-a-quick-benchmark).
+The [job benchmark](src/job_benchmark/README.md) estimates a new LLM batch from sampled requests using a running llama-server and the matching GPU profile. Generate the result with `--setting` to include per-setting duration and energy estimates. Import the resulting JSON in the dashboard as described in the [panel documentation](src/panel/README.md#using-a-sample-measurement).
 
 ### Data Pipeline
 

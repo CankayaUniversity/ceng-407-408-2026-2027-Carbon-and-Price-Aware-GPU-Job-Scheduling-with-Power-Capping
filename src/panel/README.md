@@ -24,12 +24,12 @@ No EPİAŞ credentials, GPU or smart plug are needed for historical visualizatio
 
 - **Estimated jobs:** PC-1 can estimate a new LLM batch from task, input tokens per request and request count using the saved [job profiler](../job_profiler/README.md). Estimates feed the same six-strategy engine and are clearly distinguished from measurements. The GPU profiles tab remains measured-only. The generated profile, model fingerprint and request parameters are included in the exports; no job is executed.
 
-- **Imported quick benchmark:** PC-1 can also use the JSON result produced by a previously run [job benchmark](../job_benchmark/README.md). This is a third scheduling input, separate from measured workloads and token-based estimates.
+- **Sample measurement:** PC-1 can also use the JSON result produced by a previously run [job benchmark](../job_benchmark/README.md). This is a third scheduling input, separate from measured workloads and token-based estimates.
 
-### Importing a quick benchmark
+### Using a sample measurement
 
 1. Generate a result outside the dashboard with the benchmark CLI and the actual GPU setting (for example, `--setting full`). Use the matching PC-1 GPU, Qwen3.5-9B model, profiler model and job-profile data.
-2. In the dashboard select PC-1, then **Scheduling comparison → Import a quick benchmark**, and upload the generated `benchmark_*.json` (maximum 5 MiB). Confirm the configuration. The current benchmark format does not contain a hardware/model fingerprint, so this confirmation is not automatic verification.
+2. In the dashboard select PC-1, then **Scheduling comparison → Use a sample measurement**. The latest valid producer result in `src/job_benchmark/runs/` is selected by its recorded UTC timestamp; invalid results are skipped with a warning. Alternatively upload a generated `benchmark_*.json` (maximum 5 MiB). An explicit upload takes precedence, and an invalid upload is not silently replaced. Confirm the configuration. The current benchmark format does not contain a hardware/model fingerprint, so this confirmation is not automatic verification.
 3. Choose the energy basis, historical arrival window and objective, then run the strategy comparison. The file represents the whole sequential batch; no workload multiplier is applied.
 
 The panel validates the imported estimates, their intervals and setting identifiers. Benchmark clock names such as `1200` are mapped to the simulation's `lgc_1200`. All strategies require a full-speed baseline; unavailable settings or settings without the selected energy estimate are excluded rather than imputed. If full-speed energy is unavailable for the selected basis, select an available basis or regenerate the benchmark. PC-2 remains measured-only.
@@ -38,7 +38,7 @@ The preview includes the nominal interval level, duration, wall/above-idle energ
 
 Comparisons assume the benchmark is already complete when the simulated job arrives and reuse the imported job estimates for each historical day. The benchmark performs extra inference; its answers are not reused. Its elapsed time is reported, but the benchmark's time, energy, carbon and cost are excluded from strategy totals. These results are not net savings after benchmarking.
 
-The run JSON contains the upload SHA-256, validated setting estimates and intervals, sample count, confidence, benchmark time and configuration-confirmation basis. The profile CSV lists which settings were used, and the profile, daily and summary CSVs carry the benchmark fingerprint and relevant provenance. The file's original input path, sample request IDs and server parameters are not exported. Keep the original JSON and the run exports together to reproduce the comparison. Changing the upload contents requires a new confirmation and hides results from the old file. The panel does not execute inference, check a live server, or alter GPU clocks.
+The run JSON contains the upload SHA-256, validated setting estimates and intervals, sample count, confidence, benchmark time and configuration-confirmation basis. The profile CSV lists which settings were used, and the profile, daily and summary CSVs carry the benchmark fingerprint and relevant provenance. The file's original input path, sample request IDs and server parameters are not exported. Keep the original JSON and the run exports together to reproduce the comparison. Changing the selected result contents requires a new confirmation and hides results from the old file. The panel does not execute inference, check a live server, or alter GPU clocks.
 
 ### Measured input range, context limit and batch size
 
