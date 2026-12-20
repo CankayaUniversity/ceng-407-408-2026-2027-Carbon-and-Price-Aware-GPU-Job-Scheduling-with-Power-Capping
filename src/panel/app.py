@@ -22,7 +22,8 @@ from scheduling_data import (calculate, context_data, model_data, measured_sched
 from presentation import (CARBON_LABELS, ENERGY_LABELS, OBJECTIVE_LABELS, STRATEGY_LABELS,
                           STRATEGY_EXPLANATIONS, best_feasible_strategy, energy_label,
                           job_label, market_day, annual_hourly_market,
-                          result_scale, quantity, comparison_change)
+                          result_scale, quantity, comparison_change, hourly_carbon_error)
+from decision_charts import clock_x, window_signal_chart
 
 @st.cache_data(show_spinner=False)
 def market_data(version):
@@ -148,9 +149,10 @@ def render_market_tab(market):
 
 def render_comparison_metric(column, label, value, reference, unit, baseline_label):
     delta, color, detail = comparison_change(value, reference, unit)
-    with column.container(border=True):
+    with column:
+        arrow = {"green": "down", "red": "up"}.get(color, "off")
         st.metric(label, f"{quantity(value)} {unit}", delta=delta,
-                  delta_color=color, delta_arrow="off" if color == "off" else "auto")
+                  delta_color=color, delta_arrow=arrow)
         st.caption(f"{baseline_label}: {quantity(reference)} {unit}")
         st.markdown(f"**{detail}**")
 
@@ -185,12 +187,12 @@ def render_gpu_tab(source, profiles, profile_version):
         fastest = comparison.loc[comparison.duration_s.idxmin()]
         full = comparison.loc[comparison.setting == "full"].iloc[0]
         st.markdown(f"**Lowest-energy setting: {setting_label(lowest.setting)}**")
-        a, b = st.columns(2)
+        a, b = st.columns(2, border=True)
         render_comparison_metric(a, "Mean energy", lowest.selected_energy_wh,
                                  full.selected_energy_wh, "Wh", "Full speed")
         render_comparison_metric(b, "Mean runtime", lowest.duration_s,
                                  full.duration_s, "s", "Full speed")
-        st.caption(f"Fastest measured mean: {quantity(fastest.duration_s)} s at "
+        st.write(f"Fastest measured mean: {quantity(fastest.duration_s)} s at "
                    f"{setting_label(fastest.setting)}. {len(comparison)} tested settings. "
                    "Both cards refer to the lowest-energy setting, not necessarily the fastest one. "
                    "Small differences may reflect measurement variability. "
@@ -254,8 +256,8 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
     start, end = market.index[0].date(), market.index[-1].date()
     st.header("Historical scheduling comparison")
     st.markdown("**Can a different start time or GPU setting improve the outcome?**")
-    st.caption(f"Selected configuration: {source.label} · LLM workloads: {source.llm_model}")
-    st.caption("Choose a workload and deadline, then compare six scheduling strategies on historical data.")
+    st.write(f"Selected configuration: {source.label} · LLM workloads: {source.llm_model}")
+    st.write("Choose a workload and deadline, then compare six scheduling strategies on historical data.")
     profile_kind = "measured"
     active_version = profile_version
     if source_id == "pc-1":
@@ -397,6 +399,8 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                     or (profile_kind == "estimated" and not set(CALIBRATION_FIELDS).issubset(metadata))):
                 st.warning("Configuration or source data changed. Run the comparison again.")
             else:
+                if submitted:
+                    st.success("Results ready! [View results ↓](#strategy-totals)")
                 if profile_kind == "estimated":
                     job_description = (f"Estimated · {TASK_LABELS[params['job']]} · {metadata['request_count']} requests"
                                        f" × {metadata['prompt_tokens_per_request']} input tokens")
@@ -405,13 +409,10 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                 elif profile_kind == "benchmark":
                     job_description = (f"Benchmark estimate · {TASK_LABELS[params['job']]} · "
                                        f"{metadata['request_count']} requests")
-                    st.warning("These outcomes use benchmark-based runtime and energy estimates. "
-                               "Energy is inferred from reference-task power, not measured for this job. "
-                               "Deadlines are simulated, not guaranteed. Benchmark overhead is excluded; these are not net savings.")
+                    st.warning("Benchmark estimates: energy is inferred from reference-task power, not measured for this job. "
+                               "Deadlines are simulated. Benchmark overhead is excluded (not net savings).")
                 else:
                     job_description = f"Measured · {job_label(params['job'])} × {params['size']}"
-                st.caption(f"Results: {source.label} · {job_description} · {params['first_day']} to {params['last_day']} · {energy_label(params['energy'])} · {OBJECTIVE_LABELS[params['objective']]} · {CARBON_LABELS[params['carbon_info']]}")
-                st.caption(f"Run ID: {metadata['run_id']} · Results remain tied to the last submitted parameters, not unsaved form edits.")
                 objective_unit = "kg CO₂" if params["objective"] == "carbon" else "TRY"
                 st.subheader("Strategy totals")
                 st.caption(f"Goal: {OBJECTIVE_LABELS[params['objective']]} ({objective_unit}).")
@@ -423,25 +424,23 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                            ("energy_kwh", "energy", "Energy used")]
                 scales = {field: result_scale(shown[field], metric) for field, metric, _ in metrics}
                 baseline = shown.loc[shown.strategy == "immediate"].iloc[0]
-                st.caption(f"Totals for {int(baseline.days)} simulated job arrivals "
+                st.write(f"Totals for {int(baseline.days)} simulated job arrivals "
                            f"({params['first_day']} to {params['last_day']}). "
                            "A historical sample, not a forecast of future savings.")
                 if best is None:
                     st.warning("No non-oracle strategy met every deadline in this run.")
                 else:
-                    st.success(f"{best.Strategy} had the lowest historical simulation objective among strategies "
-                               "that met every deadline, excluding the hindsight reference.")
+                    st.success(f"{best.Strategy}: best historical objective among feasible non-oracle strategies.")
                     st.markdown(f"**{best.Strategy} vs Immediate**")
-                    st.caption("Green reductions and red increases compare simulated totals with the immediate-start baseline.")
-                    cards = st.columns(4)
+                    cards = st.columns(4, border=True)
                     for card, (field, _, title) in zip(cards[:3], metrics):
                         factor, unit = scales[field]
                         render_comparison_metric(card, title, best[field] * factor,
                                                  baseline[field] * factor, unit, "Immediate")
-                    with cards[3].container(border=True):
+                    with cards[3]:
                         st.metric("Deadlines met", f"{int(best.days - best.missed)}/{int(best.days)}",
                                   help="Jobs completed within the requested window, out of simulated days.")
-                        st.caption(f"Immediate: {int(baseline.days - baseline.missed)}/{int(baseline.days)}")
+                        st.write(f"Immediate: {int(baseline.days - baseline.missed)}/{int(baseline.days)}")
                         st.write("All simulated deadlines met")
                 if shown.missed.gt(0).any():
                     st.warning("Some jobs missed deadlines. Their costs are still included in totals; do not treat those strategies as feasible recommendations.")
@@ -472,47 +471,55 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                 base = alt.Chart(timeline).encode(y=alt.Y("strategy:N", sort=STRATEGY_ORDER, title=None))
                 colors = alt.Color("strategy:N", scale=alt.Scale(domain=STRATEGY_ORDER, range=STRATEGY_COLORS), legend=None)
                 tips = [alt.Tooltip("strategy:N", title="Strategy"), "GPU:N", alt.Tooltip("start_local:N", title="Local start"), alt.Tooltip("end_local:N", title="Local end"), alt.Tooltip("deadline_met:N", title="Deadline met")]
-                time_domain = [0, max(float(params["window_hours"]), float(timeline.end_h.max()))]
-                bars = base.mark_bar(size=14).encode(x=alt.X("start_h:Q", title="Hours after arrival", scale=alt.Scale(domain=time_domain)), x2="end_h:Q", color=colors, tooltip=tips)
-                points = base.mark_point(filled=True, size=55).encode(x="start_h:Q", color=colors, tooltip=tips)
-                limit = alt.Chart(pd.DataFrame({"deadline_h": [params["window_hours"]]})).mark_rule(color="#f59e0b", strokeDash=[5, 4], strokeWidth=2).encode(x="deadline_h:Q", tooltip=[alt.Tooltip("deadline_h:Q", title="Deadline (hours after arrival)")])
+                timeline_span = max(float(params["window_hours"]), float(timeline.end_h.max()))
+                x = clock_x("start_h", arrival, timeline_span)
+                bars = base.mark_bar(size=14).encode(x=x, x2="end_h:Q", color=colors, tooltip=tips)
+                points = base.mark_point(filled=True, size=110).encode(x=x, color=colors, tooltip=tips)
+                limit = alt.Chart(pd.DataFrame({"deadline_h": [params["window_hours"]],
+                                                "Deadline": [deadline.strftime("%d %b %H:%M")]})).mark_rule(
+                    color="#f59e0b", strokeDash=[5, 4], strokeWidth=2,
+                ).encode(x=clock_x("deadline_h", arrival, timeline_span), tooltip=["Deadline:N"])
+                selected_start = None
                 if best is not None:
                     decision = daily.loc[daily.strategy == best.Strategy].iloc[0]
-                    st.markdown(f"**{best.Strategy}:** start {decision.start:%d %b %H:%M:%S}, "
-                                f"finish {decision.end:%d %b %H:%M:%S}, "
-                                f"{setting_label(decision.setting)}.")
-                    st.caption("The best strategy above is selected over the whole date range. "
-                               "It need not win on every individual day. The dotted guide in the charts marks its start.")
-                st.caption(f"Arrival {arrival:%d %b %H:%M} · deadline {deadline:%d %b %H:%M}. "
-                           "Dots show start times even when the jobs are too short to see clearly.")
-                st.altair_chart((bars + points + limit).properties(height=235), width="stretch")
-                st.markdown("**Price and carbon during this time window**")
-                st.caption("The scheduler compares the full execution interval and GPU settings, not just the cheapest hour. "
-                           "Arrival-time signals guide decisions; hindsight is used for scoring.")
+                    st.markdown(f"**{best.Strategy} on {chosen:%d %b %Y}**")
+                    a, b, c = st.columns(3)
+                    a.metric("Job starts", decision.start.strftime("%H:%M:%S"))
+                    a.write(decision.start.strftime("%d %b %Y"))
+                    b.metric("Job finishes", decision.end.strftime("%H:%M:%S"))
+                    b.write(decision.end.strftime("%d %b %Y"))
+                    c.metric("GPU setting", setting_label(decision.setting))
+                    st.write(STRATEGY_EXPLANATIONS[best.strategy])
+                    st.caption("This strategy had the best historical objective across the selected date range. "
+                               "It need not win on every day.")
+                    selected_start = float(timeline.loc[timeline.strategy == best.Strategy, "start_h"].iloc[0])
+                st.write(f"Arrival: **{arrival:%d %b %H:%M}** · Deadline: **{deadline:%d %b %H:%M}**")
+                st.caption("Dashed line: deadline · Dots: job starts")
+                st.altair_chart((bars + points + limit).properties(height=200), width="stretch")
+                st.subheader("Price and carbon signals")
                 context_profile = submitted_profile(source, profile_version, params, metadata)
                 context = context_data(market, market_version, context_profile, chosen, params)
-                context["Local hour"] = context.timestamp.dt.strftime("%d %b %H:%M")
                 a, b = st.columns(2)
-                for column, fields, title in ((a, ["price_at_arrival", "price_actual"], "Price (TRY/kWh)"),
-                                               (b, ["carbon_at_arrival", "carbon_actual"], "CO₂ indicator (kg/kWh)")):
-                    signals = context[["hours_after_arrival", "Local hour", *fields]].rename(columns={fields[0]: "At arrival", fields[1]: "Hindsight (scoring)"})
-                    signals = signals.melt(id_vars=["hours_after_arrival", "Local hour"], var_name="Series", value_name="Value")
-                    chart = alt.Chart(signals).mark_line(interpolate="step-after", point=True).encode(
-                        x=alt.X("hours_after_arrival:Q", title="Hours after arrival",
-                                scale=alt.Scale(domain=time_domain)),
-                        y=alt.Y("Value:Q", title=title),
-                        color=alt.Color("Series:N", scale=alt.Scale(domain=["At arrival", "Hindsight (scoring)"], range=["#38bdf8", "#64748b"]), title=None),
-                        tooltip=["Local hour:N", "Series:N", alt.Tooltip("Value:Q", format=".5g")],
-                    ).properties(height=250)
-                    if best is not None:
-                        start_h = timeline.loc[timeline.strategy == best.Strategy, "start_h"].iloc[0]
-                        guide = alt.Chart(pd.DataFrame({"start_h": [start_h]})).mark_rule(
-                            color="#f59e0b", strokeDash=[3, 3], strokeWidth=2,
-                        ).encode(x=alt.X("start_h:Q", scale=alt.Scale(domain=time_domain)),
-                                 tooltip=[alt.Tooltip("start_h:Q", title="Selected strategy start (hours)")])
-                        chart = chart + guide
-                    column.altair_chart(chart, width="stretch")
-                st.caption("Each point describes the corresponding hourly interval. The final interval may be only partly inside the deadline window.")
+                with a:
+                    st.markdown("**Electricity price**", help="Published day-ahead prices are used when available; later hours repeat the latest known daily pattern.")
+                    st.altair_chart(window_signal_chart(
+                        context, arrival, float(params["window_hours"]),
+                        ("price_at_arrival", "price_actual"), ("At arrival", "Historical"),
+                        "TRY/kWh", selected_start,
+                    ), width="stretch")
+                with b:
+                    st.markdown("**Carbon intensity**", help=f"Method: {CARBON_LABELS[params['carbon_info']]}. Historical carbon is an estimated grid average.")
+                    st.altair_chart(window_signal_chart(
+                        context, arrival, float(params["window_hours"]),
+                        ("carbon_at_arrival", "carbon_actual"), ("At arrival", "Historical"),
+                        "kg CO₂/kWh", selected_start,
+                    ), width="stretch")
+                    mae, paired_hours = hourly_carbon_error(context)
+                    st.markdown(f"**MAE: {quantity(mae)} g CO₂/kWh** · {paired_hours}/{len(context)} hourly pairs",
+                                help="Mean absolute hourly error in this window only. Each hour counts once, including a partial final hour. Lower means closer estimates; this is not a general forecast accuracy evaluation.")
+                if selected_start is not None:
+                    st.caption("Yellow dotted line: selected job start.")
+                st.caption("Arrival-time signals guide decisions; historical values score outcomes.")
                 # Preserve timezone in CSV; render local timestamps explicitly in the table.
                 for col in ("start", "end", "deadline"):
                     daily[col] = daily[col].dt.strftime("%Y-%m-%d %H:%M:%S")
@@ -525,7 +532,9 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                     render_estimated_preview(metadata["estimated_rows"], metadata, setting_label)
                 elif profile_kind == "benchmark":
                     render_benchmark_preview(metadata, params["energy"], setting_label)
-                with st.expander("Submitted parameters and data fingerprints"):
+                with st.expander("Run details"):
+                    st.caption(f"Results: {source.label} · {job_description} · {params['first_day']} to {params['last_day']} · {energy_label(params['energy'])} · {OBJECTIVE_LABELS[params['objective']]} · {CARBON_LABELS[params['carbon_info']]}")
+                    st.caption(f"Run ID: {metadata['run_id']} · Results remain tied to the last submitted parameters, not unsaved form edits.")
                     st.json(json.loads(json.dumps(metadata, default=str)), expanded=False)
                 a, b, c = st.columns(3)
                 export_identity = {"run_id": metadata["run_id"], "profile_source_id": source_id, "profile_kind": profile_kind}
@@ -602,7 +611,7 @@ def render_welcome():
              "if it starts later or runs at a different GPU speed.")
     st.write("CO₂RE lets you compare those choices while keeping a deadline in mind.")
     st.divider()
-    columns = st.columns(3)
+    columns = st.columns(3, border=True)
     for column, heading, description in zip(
         columns,
         ["Electricity market", "GPU measurements", "Scheduling comparison"],
@@ -610,10 +619,10 @@ def render_welcome():
          "Compare measured execution time and energy at different GPU speeds.",
          "Choose a job and deadline, then compare scheduling strategies using historical data."],
     ):
-        with column.container(border=True):
+        with column:
             st.subheader(heading)
             st.write(description)
-            
+
     if st.button("Get started", key="dashboard_start", type="primary"):
         st.session_state["dashboard_started"] = True
         st.rerun()

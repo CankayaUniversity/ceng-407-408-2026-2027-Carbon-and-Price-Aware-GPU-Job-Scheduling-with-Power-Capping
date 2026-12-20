@@ -77,7 +77,7 @@ def test_default_comparison_covers_seven_days(app):
     _, days, summary, *_ = app.session_state["comparison_result_v3"]
     assert days.day.nunique() == 7
     assert summary.days.eq(7).all()
-    assert any("Totals for 7 simulated job arrivals" in item.value for item in app.caption)
+    assert any("Totals for 7 simulated job arrivals" in item.value for item in app.markdown)
 
 
 def test_comparison_metrics_show_baseline_changes(app):
@@ -99,6 +99,11 @@ def test_comparison_metrics_show_baseline_changes(app):
         assert by_label(app.metric, title).delta == expected
     assert by_label(app.metric, "Mean energy").delta
     assert by_label(app.metric, "Mean runtime").delta
+    error = next(item.value for item in app.markdown if item.value.startswith("**MAE:"))
+    assert "g CO₂/kWh" in error and float(error.split()[1].replace(",", "")) >= 0
+    assert "14/14 hourly pairs" in error
+    assert any("Yellow dotted line" in item.value for item in app.caption)
+    assert any("Results ready!" in item.value for item in app.success)
 
 
 def test_dashboard_loads_and_switches_workloads(app):

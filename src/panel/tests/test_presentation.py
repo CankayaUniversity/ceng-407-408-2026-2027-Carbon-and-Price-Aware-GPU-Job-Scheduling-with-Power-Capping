@@ -106,15 +106,27 @@ def test_quantity_does_not_hide_nonzero_small_difference():
 
 
 @pytest.mark.parametrize("value,reference,unit,expected", [
-    (15.79, 37.99, "kuruş", ("-58.4% lower", "inverse", "22.2 kuruş less")),
-    (120, 100, "s", ("+20.0% higher", "inverse", "20 s more")),
-    (0, 100, "Wh", ("-100.0% lower", "inverse", "100 Wh less")),
+    (15.79, 37.99, "kuruş", ("58.4% lower", "green", "22.2 kuruş less")),
+    (120, 100, "s", ("20.0% higher", "red", "20 s more")),
+    (0, 100, "Wh", ("100.0% lower", "green", "100 Wh less")),
     (100, 100, "Wh", ("No change", "off", "Same as reference")),
-    (1, 0, "TRY", ("+1 TRY", "inverse", "1 TRY more · percentage unavailable")),
-    (-2, -1, "TRY", ("-1 TRY", "inverse", "1 TRY less · percentage unavailable")),
+    (1, 0, "TRY", ("1 TRY more", "red", "Percentage unavailable for this comparison.")),
+    (-2, -1, "TRY", ("1 TRY less", "green", "Percentage unavailable for this comparison.")),
     (np.nan, 1, "Wh", ("Comparison unavailable", "off", "Comparison unavailable")),
     (np.inf, 1, "Wh", ("Comparison unavailable", "off", "Comparison unavailable")),
 ])
 def test_comparison_change_highlights_gains_and_losses(value, reference, unit, expected):
     from presentation import comparison_change
     assert comparison_change(value, reference, unit) == expected
+
+
+def test_hourly_carbon_error_pairs_only_finite_values():
+    from presentation import hourly_carbon_error
+    context = pd.DataFrame({"carbon_at_arrival": [.4, .3, .1, np.inf, np.nan],
+                            "carbon_actual": [.5, .1, np.nan, .1, .2]})
+    mae, pairs = hourly_carbon_error(context)
+    assert mae == pytest.approx(150)
+    assert pairs == 2
+    assert np.isnan(hourly_carbon_error(context.iloc[2:])[0])
+    assert hourly_carbon_error(context.iloc[2:])[1] == 0
+    assert hourly_carbon_error(context.iloc[:0])[1] == 0

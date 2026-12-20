@@ -123,14 +123,29 @@ def comparison_change(value: float, reference: float, unit: str) -> tuple[str, s
     change = value - reference
     if change == 0:
         return "No change", "off", "Same as reference"
-    sign = "+" if change > 0 else "-"
+    color = "red" if change > 0 else "green"
     magnitude = quantity(abs(change))
     direction = "more" if change > 0 else "less"
     detail = f"{magnitude} {unit} {direction}"
     if reference <= 0:
-        return f"{sign}{magnitude} {unit}", "inverse", detail + " · percentage unavailable"
+        return detail, color, "Percentage unavailable for this comparison."
     percent = abs(change / reference * 100)
     if not math.isfinite(percent) or percent == 0:
-        return f"{sign}{magnitude} {unit}", "inverse", detail + " · percentage unavailable"
+        return detail, color, "Percentage unavailable for this comparison."
     formatted = f"{percent:.1f}" if percent >= 0.1 else f"{percent:.2g}"
-    return f"{sign}{formatted}% {'higher' if change > 0 else 'lower'}", "inverse", detail
+    return f"{formatted}% {'higher' if change > 0 else 'lower'}", color, detail
+
+
+def hourly_carbon_error(context: pd.DataFrame) -> tuple[float, int]:
+    """Unweighted MAE in g CO₂/kWh across finite paired hourly estimates.
+
+    Each hourly observation counts once, including the last partial interval.
+    This is a local comparison with historical grid estimates, not a global
+    model validation or a direct measurement of emitted carbon.
+    """
+    pair = context[["carbon_at_arrival", "carbon_actual"]].replace(
+        [float("inf"), -float("inf")], float("nan")
+    ).dropna()
+    if pair.empty:
+        return float("nan"), 0
+    return float((pair.carbon_at_arrival - pair.carbon_actual).abs().mean() * 1000), len(pair)
