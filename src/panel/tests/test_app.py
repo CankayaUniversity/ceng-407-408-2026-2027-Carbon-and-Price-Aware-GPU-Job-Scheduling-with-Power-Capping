@@ -49,7 +49,35 @@ def result_table(app):
 def app():
     instance = AppTest.from_file(str(PANEL_DIR / "app.py"), default_timeout=60).run()
     assert_healthy(instance)
+    instance.button(key="dashboard_start").click().run()
+    assert_healthy(instance)
     return instance
+
+
+def test_welcome_precedes_dashboard():
+    instance = AppTest.from_file(str(PANEL_DIR / "app.py"), default_timeout=60).run()
+    assert_healthy(instance)
+    assert len(instance.tabs) == 0
+    assert instance.button(key="dashboard_start").label == "Get started"
+    instance.button(key="dashboard_start").click().run()
+    assert_healthy(instance)
+    assert len(instance.tabs) == 3
+    assert not any(button.label == "Get started" for button in instance.button)
+    instance.run()
+    assert_healthy(instance)
+    assert len(instance.tabs) == 3
+
+
+def test_default_comparison_covers_seven_days(app):
+    first = by_label(app.date_input, "First arrival date").value
+    last = by_label(app.date_input, "Last arrival date").value
+    assert (last - first).days == 6
+    submit(app)
+    assert_healthy(app)
+    _, days, summary, *_ = app.session_state["comparison_result_v3"]
+    assert days.day.nunique() == 7
+    assert summary.days.eq(7).all()
+    assert any("Totals for 7 simulated job arrivals" in item.value for item in app.caption)
 
 
 def test_dashboard_loads_and_switches_workloads(app):
@@ -68,7 +96,7 @@ def test_dashboard_loads_and_switches_workloads(app):
     assert "matmul_1990" not in app.selectbox(key="sim_job_pc-1").options
     assert by_label(app.selectbox, "Carbon information at arrival").options == list(CARBON_LABELS.values())
     headings = {item.value for item in app.markdown}
-    assert {"**1 · Job**", "**2 · Time window**", "**3 · Goal**", "**4 · Carbon information**"} <= headings
+    assert {"**1 · Job**", "**2 · Time window**", "**3 · Goal**", "**Energy and carbon assumptions**"} <= headings
 
 
 @pytest.mark.parametrize("source_id", ["pc-1", "pc-2"])
@@ -362,14 +390,18 @@ def test_benchmark_import_uses_shared_scheduler(app, monkeypatch, benchmark_resu
     assert not any(item.value == "Strategy totals" for item in app.subheader)
 
 
-def test_benchmark_invalid_upload_and_energy_basis(app, monkeypatch, benchmark_result):
+def test_benchmark_invalid_upload_and_energy_basis(app, monkeypatch, benchmark_result, tmp_path):
     import copy
     import hashlib
     import json
     from types import SimpleNamespace
     import streamlit as st
     from test_benchmark_profiles import remove_energy
+    import benchmark_ui
 
+    # A broken explicit upload must not silently fall back to a valid local file.
+    monkeypatch.setattr(benchmark_ui, "RUNS_DIR", tmp_path)
+    (tmp_path / "benchmark_saved.json").write_text(json.dumps(benchmark_result), encoding="utf-8")
     uploaded = {"raw": b"not JSON"}
     monkeypatch.setattr(st, "file_uploader",
                         lambda *args, **kwargs: SimpleNamespace(size=len(uploaded["raw"]),
@@ -394,3 +426,30 @@ def test_benchmark_invalid_upload_and_energy_basis(app, monkeypatch, benchmark_r
     submit(app)
     assert_healthy(app)
     assert len(result_table(app)) == 6
+
+
+def test_auto_benchmark_discovery_and_replacement(app, monkeypatch, tmp_path, benchmark_result):
+    import hashlib
+    import json
+    import benchmark_ui
+
+    monkeypatch.setattr(benchmark_ui, "RUNS_DIR", tmp_path)
+    first = json.dumps(benchmark_result).encode("utf-8")
+    (tmp_path / "benchmark_first.json").write_bytes(first)
+    app.radio(key="profile_kind").set_value("benchmark").run()
+    assert_healthy(app)
+    assert any("benchmark_first.json" in item.value for item in app.caption)
+    digest = hashlib.sha256(first).hexdigest()
+    assert not app.checkbox(key=f"confirm_benchmark_{digest}").value
+    app.checkbox(key=f"confirm_benchmark_{digest}").set_value(True).run()
+    submit(app)
+    assert_healthy(app)
+    assert app.session_state["comparison_result_v3"][-1]["benchmark_sha256"] == digest
+    # Replacing the saved local result must invalidate confirmation and hide old results.
+    updated = first + b" "
+    (tmp_path / "benchmark_first.json").write_bytes(updated)
+    app.run()
+    assert_healthy(app)
+    digest2 = hashlib.sha256(updated).hexdigest()
+    assert not app.checkbox(key=f"confirm_benchmark_{digest2}").value
+    assert not any(item.value == "Strategy totals" for item in app.subheader)

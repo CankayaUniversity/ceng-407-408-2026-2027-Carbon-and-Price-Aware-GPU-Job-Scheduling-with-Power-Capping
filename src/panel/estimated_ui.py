@@ -34,15 +34,18 @@ def job_inputs(model, task):
     return prompt, count
 
 
+def render_estimated_warnings(metadata):
+    if metadata["prompt_outside_measured_range"]:
+        st.warning(extrapolation_message(metadata["prompt_tokens_per_request"], metadata, "Submitted input"))
+    if metadata["batch_size_differs_from_measurement"]:
+        st.warning(batch_size_message(metadata["request_count"], metadata, "Submitted batch"))
+
+
 def render_estimated_preview(rows, metadata, setting_label):
     frame = pd.DataFrame(rows)
     full = frame.loc[frame.setting == "full"].iloc[0]
     lowest = frame.loc[frame.selected_energy_wh.idxmin()]
     st.subheader("Your estimated job profile")
-    if metadata["prompt_outside_measured_range"]:
-        st.warning(extrapolation_message(metadata["prompt_tokens_per_request"], metadata, "Submitted input"))
-    if metadata["batch_size_differs_from_measurement"]:
-        st.warning(batch_size_message(metadata["request_count"], metadata, "Submitted batch"))
     st.info(f"{setting_label(lowest.setting)} has the lowest estimated energy use; the scheduler also considers time, price, carbon and the deadline.")
     a, b, c = st.columns(3)
     a.metric("Estimated runtime at full speed", f"{full.duration_s:,.1f} s")

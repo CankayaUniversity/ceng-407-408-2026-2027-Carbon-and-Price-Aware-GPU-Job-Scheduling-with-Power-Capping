@@ -64,3 +64,42 @@ def test_best_result_excludes_oracle_and_missed_deadlines():
 ])
 def test_result_headlines_distinguish_direction_and_missing_baselines(value, expected):
     assert savings_phrase(value, "energy use") == expected
+
+
+def test_annual_hourly_means_use_local_year_and_available_observations():
+    from presentation import annual_hourly_market
+    index = pd.to_datetime(["2025-12-31 20:00Z", "2025-12-31 21:00Z",
+                            "2026-01-01 21:00Z", "2026-01-01 22:00Z"])
+    market = pd.DataFrame({"price": [9., 1., 3., 5.],
+                           "ci": [.9, .2, np.nan, .4]}, index=index)
+    original = market.copy(deep=True)
+    frame = annual_hourly_market(market, 2026).set_index("hour")
+    assert frame.loc[0, "price"] == 2000
+    assert frame.loc[0, "carbon"] == .2
+    assert frame.loc[0, "price_count"] == 2
+    assert frame.loc[0, "carbon_count"] == 1
+    assert frame.loc[2, "price_count"] == 0
+    assert pd.isna(frame.loc[2, "price"])
+    pd.testing.assert_frame_equal(market, original)
+
+
+@pytest.mark.parametrize("metric,values,factor,unit", [
+    ("cost", [.02, .04], 100, "kuruş"),
+    ("cost", [0, 2], 1, "TRY"),
+    ("cost", [-2, .04], 1, "TRY"),
+    ("carbon", [.002, .004], 1000, "g CO₂"),
+    ("carbon", [.2, 1.], 1, "kg CO₂"),
+    ("energy", [.01, .04], 1000, "Wh"),
+    ("energy", [1., 2.], 1, "kWh"),
+])
+def test_result_scale_uses_consistent_display_units(metric, values, factor, unit):
+    from presentation import result_scale
+    series = pd.Series(values)
+    assert result_scale(series, metric) == (factor, unit)
+    assert series.tolist() == values
+
+
+def test_quantity_does_not_hide_nonzero_small_difference():
+    from presentation import quantity
+    assert float(quantity(.0000001)) > 0
+    assert quantity(np.nan) == "N/A"

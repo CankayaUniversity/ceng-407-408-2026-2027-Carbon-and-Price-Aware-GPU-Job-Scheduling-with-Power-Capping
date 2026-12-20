@@ -72,3 +72,39 @@ def savings_phrase(value, metric: str) -> str:
     if abs(value) < 0.05:
         return f"{metric}: no change at displayed precision"
     return f"{abs(value):.1f}% {'lower' if value > 0 else 'higher'} {metric}"
+
+
+def annual_hourly_market(market: pd.DataFrame, year: int) -> pd.DataFrame:
+    """Mean historical price and estimated carbon by local clock hour.
+
+    No missing hours are imputed: counts describe the observations behind each
+    mean, including partial years. The canonical market frame is untouched.
+    """
+    local = market.index.tz_convert("Europe/Istanbul")
+    frame = market.loc[local.year == year, ["price", "ci"]].copy()
+    frame["hour"] = local[local.year == year].hour
+    frame["price"] *= 1000  # TRY/kWh -> TRY/MWh, for display only.
+    result = frame.groupby("hour").agg(
+        price=("price", "mean"), carbon=("ci", "mean"),
+        price_count=("price", "count"), carbon_count=("ci", "count"),
+    ).reindex(range(24)).reset_index()
+    counts = ["price_count", "carbon_count"]
+    result[counts] = result[counts].fillna(0).astype(int)
+    return result
+
+
+def result_scale(values: pd.Series, metric: str) -> tuple[float, str]:
+    """Choose one display unit for every strategy; never scale job counts."""
+    largest = values.abs().max()
+    if metric == "cost":
+        return (100, "kuruş") if largest < 1 else (1, "TRY")
+    if metric == "carbon":
+        return (1000, "g CO₂") if largest < 1 else (1, "kg CO₂")
+    if metric == "energy":
+        return (1000, "Wh") if largest < 1 else (1, "kWh")
+    raise ValueError("Unknown result metric")
+
+
+def quantity(value: float) -> str:
+    """Show small non-zero quantities without rounding them to zero."""
+    return f"{value:,.4g}" if pd.notna(value) else "N/A"

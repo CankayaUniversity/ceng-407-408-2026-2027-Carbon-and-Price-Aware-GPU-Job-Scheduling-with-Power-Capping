@@ -11,7 +11,7 @@ from profile_sources import PROFILE_SOURCES, add_profile_uncertainty, file_versi
 from profile_analysis import compare_profiles
 from simulation_adapter import load_market
 from estimated_profiles import MODEL_PATH, TASK_LABELS, read_model, profile_fingerprint
-from estimated_ui import job_inputs, render_estimated_preview, select_task
+from estimated_ui import job_inputs, render_estimated_preview, render_estimated_warnings, select_task
 from calibration import CALIBRATION_FIELDS, validate_calibration, calibration_metadata, calibration_export
 from benchmark_profiles import benchmark_schedule_profile, benchmark_provenance, benchmark_export
 from benchmark_ui import (load_uploaded_benchmark, confirm_configuration, render_benchmark_inputs,
@@ -21,7 +21,8 @@ from scheduling_data import (calculate, context_data, model_data, measured_sched
 
 from presentation import (CARBON_LABELS, ENERGY_LABELS, OBJECTIVE_LABELS, STRATEGY_LABELS,
                           STRATEGY_EXPLANATIONS, best_feasible_strategy, energy_label,
-                          job_label, market_day, savings_phrase)
+                          job_label, market_day, savings_phrase, annual_hourly_market,
+                          result_scale, quantity)
 
 @st.cache_data(show_spinner=False)
 def market_data(version):
@@ -83,13 +84,12 @@ def render_market_tab(market):
     else:
         cheapest = day.loc[day.ptf_try.idxmin()]
         cleanest = day.loc[day.ci.idxmin()]
-        st.info(f"Lowest price: {cheapest.ptf_try:,.2f} TRY/MWh at {cheapest.timestamp:%H:%M}. "
-                f"Lowest estimated carbon intensity: {cleanest.ci:.3f} kg/kWh at {cleanest.timestamp:%H:%M}. "
-                "First matching hour if tied (local time).")
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Hourly observations", len(day))
-        c2.metric("Lowest price (TRY/MWh)", f"{day.ptf_try.min():,.2f}", help="Lowest hourly day-ahead wholesale electricity price.")
-        c3.metric("Lowest carbon intensity (kg/kWh)", f"{day.ci.min():.3f}", help="Lowest estimated average grid CO₂ per kWh on this day.")
+        a, b = st.columns(2)
+        a.metric("Lowest price", f"{cheapest.ptf_try:,.2f} TRY/MWh")
+        a.caption(f"At {cheapest.timestamp:%H:%M} local time")
+        b.metric("Lowest estimated carbon intensity", f"{cleanest.ci:.3f} kg/kWh")
+        b.caption(f"At {cleanest.timestamp:%H:%M} local time")
+        st.caption(f"{len(day)} hourly observations · first matching hour if tied.")
         st.subheader("Day-ahead electricity price")
         price_chart = alt.Chart(day.assign(hour=day.timestamp.dt.hour)).mark_line(color="#38bdf8", point=True).encode(
             x=alt.X("hour:Q", title="Local hour (00–23)", scale=alt.Scale(domain=[0, 23], nice=False), axis=alt.Axis(values=list(range(0, 24, 2)) + [23], format="02d")),
@@ -122,6 +122,29 @@ def render_market_tab(market):
                 "ci_licensed_only": "Licensed-generation carbon (kg/kWh)"}), hide_index=True)
             csv_button("Download hourly data", day[columns], "market_day.csv", "market_csv")
 
+    with st.expander("Typical electricity patterns by year"):
+        local = market.index.tz_convert("Europe/Istanbul")
+        years = sorted(set(local.year))
+        year = st.selectbox("Year", years, index=len(years) - 1, key="market_year")
+        dates = local[local.year == year]
+        hourly = annual_hourly_market(market, year)
+        st.caption(f"Mean by local hour, using available observations from "
+                   f"{dates.min():%d %b} to {dates.max():%d %b %Y}. "
+                   "These are historical averages, not a forecast.")
+        a, b = st.columns(2)
+        for column, field, count, label, color in (
+            (a, "price", "price_count", "Price (TRY/MWh)", "#38bdf8"),
+            (b, "carbon", "carbon_count", "Estimated CO₂ (kg/kWh)", "#10b981"),
+        ):
+            chart = alt.Chart(hourly).mark_line(color=color, point=True).encode(
+                x=alt.X("hour:Q", title="Local hour", axis=alt.Axis(values=list(range(0, 24, 3)) + [23], format="02d")),
+                y=alt.Y(f"{field}:Q", title=label),
+                tooltip=[alt.Tooltip("hour:Q", format="02d"),
+                         alt.Tooltip(f"{field}:Q", title=label, format=".3g"),
+                         alt.Tooltip(f"{count}:Q", title="Observations")],
+            ).properties(height=220)
+            column.altair_chart(chart, width="stretch")
+
 
 def render_gpu_tab(source, profiles, profile_version):
     source_id, profile_path = source.id, source.path
@@ -151,13 +174,13 @@ def render_gpu_tab(source, profiles, profile_version):
         comparison["pareto_efficient"] = pareto_mask(comparison)
         lowest = comparison.loc[comparison.selected_energy_wh.idxmin()]
         fastest = comparison.loc[comparison.duration_s.idxmin()]
-        st.info(f"{setting_label(lowest.setting)} used the least energy on average; "
-                f"{setting_label(fastest.setting)} finished fastest on average. "
-                "Small differences may reflect measurement variability.")
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Tested settings", len(comparison))
-        c2.metric("Lowest mean energy", f"{lowest.selected_energy_wh:.3f} Wh", help=setting_label(lowest.setting))
-        c3.metric("Shortest mean runtime", f"{fastest.duration_s:.1f} s", help=setting_label(fastest.setting))
+        a, b = st.columns(2)
+        a.metric("Lowest mean energy", f"{lowest.selected_energy_wh:.3f} Wh")
+        a.caption(setting_label(lowest.setting))
+        b.metric("Shortest mean runtime", f"{fastest.duration_s:.1f} s")
+        b.caption(setting_label(fastest.setting))
+        st.caption(f"{len(comparison)} tested settings. Small differences may reflect measurement variability. "
+                   "Error bars show mean ± one sample standard deviation.")
         if pd.notna(lowest.energy_saving_pct):
             st.caption(f"Compared with full speed, {setting_label(lowest.setting)} had "
                        f"{savings_phrase(lowest.energy_saving_pct, 'energy use')} and "
@@ -169,48 +192,49 @@ def render_gpu_tab(source, profiles, profile_version):
         with b:
             st.subheader(energy_label(energy_mode))
             st.altair_chart(profile_chart(comparison, "selected_energy_wh", "selected_energy_sd_wh", "Wh", "#10b981"), width="stretch")
-        st.subheader("Trade-off: runtime vs. energy")
-        efficient = comparison.loc[comparison.pareto_efficient, "GPU setting"].tolist()
-        st.caption("Non-dominated settings by measured means only: " + ", ".join(efficient) +
-                   ". Small differences may reflect run-to-run variability rather than a real advantage.")
-        st.caption("Error bars: mean ± one sample standard deviation (SD).")
-        scatter = alt.Chart(comparison).mark_circle(size=105, opacity=0.9).encode(
-            x=alt.X("duration_s:Q", title="Runtime (s)", scale=alt.Scale(zero=False)),
-            y=alt.Y("selected_energy_wh:Q", title="Energy (Wh)", scale=alt.Scale(zero=False)),
-            color=alt.Color("GPU setting:N", title="GPU setting"),
-            tooltip=["GPU setting:N", alt.Tooltip("duration_s:Q", title="Seconds", format=".1f"), alt.Tooltip("selected_energy_wh:Q", title="Wh", format=".3f"), alt.Tooltip("duration_sd_s:Q", title="Runtime SD (s)", format=".3f"), alt.Tooltip("selected_energy_sd_wh:Q", title="Energy SD (Wh)", format=".3f"), alt.Tooltip("pareto_efficient:N", title="Non-dominated by mean")],
-        )
-        runtime_errors = alt.Chart(comparison).mark_rule(color="#94a3b8", strokeWidth=2).encode(
-            x=alt.X("duration_s_lower:Q", title="Runtime (s)", scale=alt.Scale(zero=False)),
-            x2="duration_s_upper:Q",
-            y=alt.Y("selected_energy_wh:Q", title="Energy (Wh)", scale=alt.Scale(zero=False)),
-        )
-        energy_errors = alt.Chart(comparison).mark_rule(color="#94a3b8", strokeWidth=2).encode(
-            x=alt.X("duration_s:Q", title="Runtime (s)", scale=alt.Scale(zero=False)),
-            y=alt.Y("selected_energy_wh_lower:Q", title="Energy (Wh)", scale=alt.Scale(zero=False)),
-            y2="selected_energy_wh_upper:Q",
-        )
-        st.altair_chart((runtime_errors + energy_errors + scatter).properties(height=270), width="stretch")
-        st.subheader("Difference from full speed")
-        st.caption("Positive energy saving is beneficial; positive runtime change means slower execution. N/A if the reference energy is zero.")
-        changes = comparison.melt(id_vars="GPU setting", value_vars=["energy_saving_pct", "runtime_change_pct"], var_name="Metric", value_name="Percent")
-        changes["Metric"] = changes.Metric.map({"energy_saving_pct": "Energy saving", "runtime_change_pct": "Runtime change"})
-        grouped = alt.Chart(changes).mark_bar(cornerRadiusEnd=2).encode(
-            x=alt.X("GPU setting:N", sort=comparison["GPU setting"].tolist(), title=None, axis=alt.Axis(labelAngle=-25, labelOverlap=False)),
-            xOffset="Metric:N",
-            y=alt.Y("Percent:Q", title="Change (%)", stack=None),
-            color=alt.Color("Metric:N", scale=alt.Scale(domain=["Energy saving", "Runtime change"], range=["#10b981", "#38bdf8"]), title=None),
-            tooltip=["GPU setting:N", "Metric:N", alt.Tooltip("Percent:Q", format=".2f")],
-        ).properties(height=290)
-        st.altair_chart(grouped, width="stretch")
-        display = comparison[[c for c in ["setting", "clock_mhz", "n_runs", "duration_s", "duration_sd_s", "energy_wh", "energy_sd_wh", "above_idle_wh", "above_idle_sd_wh", "selected_energy_wh", "selected_energy_sd_wh", "energy_saving_pct", "runtime_change_pct", "pareto_efficient"] if c in comparison]]
-        display_labels = {"setting": "GPU setting", "clock_mhz": "Clock (MHz)", "n_runs": "Runs", "duration_s": "Runtime (s)", "duration_sd_s": "Runtime SD (s)", "energy_wh": "Wall (Wh)", "energy_sd_wh": "Wall SD (Wh)", "above_idle_wh": "Above idle (Wh)", "above_idle_sd_wh": "Above-idle SD (Wh)", "selected_energy_wh": "Selected energy (Wh)", "selected_energy_sd_wh": "Selected energy SD (Wh)", "energy_saving_pct": "Energy saving (%)", "runtime_change_pct": "Runtime change (%)", "pareto_efficient": "Non-dominated by mean"}
-        display_ui = display.assign(setting=display.setting.map(setting_label)).rename(columns=display_labels)
-        st.dataframe(display_ui.round(3), hide_index=True)
-        csv_button("Download profile comparison", display.assign(job=job, energy_basis=energy_mode,
-                   **source.metadata(job), profile_sha256=source_hash(profile_path, profile_version),
-                   runs_file=runs_path.name, runs_sha256=runs_sha256, pareto_basis="measured_means"),
-                   f"gpu_profile_comparison_{source_id}.csv", "profile_csv")
+        with st.expander("Explore trade-offs, measurements and exports"):
+            st.subheader("Trade-off: runtime vs. energy")
+            efficient = comparison.loc[comparison.pareto_efficient, "GPU setting"].tolist()
+            st.caption("Non-dominated settings by measured means only: " + ", ".join(efficient) +
+                       ". Small differences may reflect run-to-run variability rather than a real advantage.")
+            st.caption("Error bars: mean ± one sample standard deviation (SD).")
+            scatter = alt.Chart(comparison).mark_circle(size=105, opacity=0.9).encode(
+                x=alt.X("duration_s:Q", title="Runtime (s)", scale=alt.Scale(zero=False)),
+                y=alt.Y("selected_energy_wh:Q", title="Energy (Wh)", scale=alt.Scale(zero=False)),
+                color=alt.Color("GPU setting:N", title="GPU setting"),
+                tooltip=["GPU setting:N", alt.Tooltip("duration_s:Q", title="Seconds", format=".1f"), alt.Tooltip("selected_energy_wh:Q", title="Wh", format=".3f"), alt.Tooltip("duration_sd_s:Q", title="Runtime SD (s)", format=".3f"), alt.Tooltip("selected_energy_sd_wh:Q", title="Energy SD (Wh)", format=".3f"), alt.Tooltip("pareto_efficient:N", title="Non-dominated by mean")],
+            )
+            runtime_errors = alt.Chart(comparison).mark_rule(color="#94a3b8", strokeWidth=2).encode(
+                x=alt.X("duration_s_lower:Q", title="Runtime (s)", scale=alt.Scale(zero=False)),
+                x2="duration_s_upper:Q",
+                y=alt.Y("selected_energy_wh:Q", title="Energy (Wh)", scale=alt.Scale(zero=False)),
+            )
+            energy_errors = alt.Chart(comparison).mark_rule(color="#94a3b8", strokeWidth=2).encode(
+                x=alt.X("duration_s:Q", title="Runtime (s)", scale=alt.Scale(zero=False)),
+                y=alt.Y("selected_energy_wh_lower:Q", title="Energy (Wh)", scale=alt.Scale(zero=False)),
+                y2="selected_energy_wh_upper:Q",
+            )
+            st.altair_chart((runtime_errors + energy_errors + scatter).properties(height=270), width="stretch")
+            st.subheader("Difference from full speed")
+            st.caption("Positive energy saving is beneficial; positive runtime change means slower execution. N/A if the reference energy is zero.")
+            changes = comparison.melt(id_vars="GPU setting", value_vars=["energy_saving_pct", "runtime_change_pct"], var_name="Metric", value_name="Percent")
+            changes["Metric"] = changes.Metric.map({"energy_saving_pct": "Energy saving", "runtime_change_pct": "Runtime change"})
+            grouped = alt.Chart(changes).mark_bar(cornerRadiusEnd=2).encode(
+                x=alt.X("GPU setting:N", sort=comparison["GPU setting"].tolist(), title=None, axis=alt.Axis(labelAngle=-25, labelOverlap=False)),
+                xOffset="Metric:N",
+                y=alt.Y("Percent:Q", title="Change (%)", stack=None),
+                color=alt.Color("Metric:N", scale=alt.Scale(domain=["Energy saving", "Runtime change"], range=["#10b981", "#38bdf8"]), title=None),
+                tooltip=["GPU setting:N", "Metric:N", alt.Tooltip("Percent:Q", format=".2f")],
+            ).properties(height=290)
+            st.altair_chart(grouped, width="stretch")
+            display = comparison[[c for c in ["setting", "clock_mhz", "n_runs", "duration_s", "duration_sd_s", "energy_wh", "energy_sd_wh", "above_idle_wh", "above_idle_sd_wh", "selected_energy_wh", "selected_energy_sd_wh", "energy_saving_pct", "runtime_change_pct", "pareto_efficient"] if c in comparison]]
+            display_labels = {"setting": "GPU setting", "clock_mhz": "Clock (MHz)", "n_runs": "Runs", "duration_s": "Runtime (s)", "duration_sd_s": "Runtime SD (s)", "energy_wh": "Wall (Wh)", "energy_sd_wh": "Wall SD (Wh)", "above_idle_wh": "Above idle (Wh)", "above_idle_sd_wh": "Above-idle SD (Wh)", "selected_energy_wh": "Selected energy (Wh)", "selected_energy_sd_wh": "Selected energy SD (Wh)", "energy_saving_pct": "Energy saving (%)", "runtime_change_pct": "Runtime change (%)", "pareto_efficient": "Non-dominated by mean"}
+            display_ui = display.assign(setting=display.setting.map(setting_label)).rename(columns=display_labels)
+            st.dataframe(display_ui.round(3), hide_index=True)
+            csv_button("Download profile comparison", display.assign(job=job, energy_basis=energy_mode,
+                       **source.metadata(job), profile_sha256=source_hash(profile_path, profile_version),
+                       runs_file=runs_path.name, runs_sha256=runs_sha256, pareto_basis="measured_means"),
+                       f"gpu_profile_comparison_{source_id}.csv", "profile_csv")
 
 
 
@@ -276,36 +300,35 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                                                key=f"sim_job_{source_id}", help="Select a measured job from the chosen laptop.")
                         size = st.number_input("Copies of measured workload", 1, 100, 1,
                                                help="Repeat the measured workload with linearly scaled runtime and energy.")
-                    energy = st.radio("Energy basis", list(ENERGY_LABELS), format_func=energy_label,
-                                      key="sim_energy", help="Choose energy above idle or all energy drawn at the wall.")
-                    benchmark_ready = (profile_kind != "benchmark"
-                                       or render_benchmark_availability(benchmark, energy, setting_label))
+            with right:
                 with st.container(border=True):
                     st.markdown("**2 · Time window**")
                     dates = st.columns(2)
-                    first_day = dates[0].date_input("First arrival date", max_day, min_value=min_day, max_value=max_day,
+                    first_day = dates[0].date_input("First arrival date", max(min_day, max_day - timedelta(days=6)), min_value=min_day, max_value=max_day,
                                                    help="First historical day on which the job arrives.")
                     last_day = dates[1].date_input("Last arrival date", max_day, min_value=min_day, max_value=max_day,
                                                   help="Last historical day, inclusive.")
+                    st.caption("One job per day. The default covers up to seven historical days.")
                     hours = st.columns(2)
                     arrival_hour = hours[0].number_input("Arrival hour (local)", 0, 23, 18,
                                                          help="Hour when the job becomes available to run.")
                     window_hours = hours[1].number_input("Time until deadline (hours)", 0.25, 24.0, 14.0, step=0.25,
                                                         help="Maximum time from arrival to completion, including overnight windows.")
-            with right:
                 with st.container(border=True):
                     st.markdown("**3 · Goal**")
                     objective = st.selectbox("Objective", list(OBJECTIVE_LABELS), format_func=OBJECTIVE_LABELS.__getitem__,
                                              help="Choose what the scheduler tries to minimize.")
-                    carbon_price = st.number_input("Carbon price (TRY/kg CO₂, combined only)", min_value=0.0, value=5.0,
-                                                   help="Weight assigned to estimated CO₂ when the combined objective is selected.")
-                with st.container(border=True):
-                    st.markdown("**4 · Carbon information**")
-                    carbon_info = st.selectbox("Carbon information at arrival", list(CARBON_LABELS),
-                                               format_func=CARBON_LABELS.__getitem__,
-                                               help="Use recent licensed-generation patterns or the published generation plan.")
-                    st.caption("The scheduler uses only information available at arrival; hindsight is a separate reference.")
+                    st.caption("Choose the main goal. The combined goal also uses the carbon price in advanced settings.")
             with st.expander("Advanced", expanded=False):
+                st.markdown("**Energy and carbon assumptions**")
+                energy_cols = st.columns(2)
+                energy = energy_cols[0].radio("Energy basis", list(ENERGY_LABELS), format_func=energy_label,
+                                             key="sim_energy", help="Above-idle excludes the laptop's baseline consumption.")
+                carbon_info = energy_cols[1].selectbox("Carbon information at arrival", list(CARBON_LABELS),
+                                                       format_func=CARBON_LABELS.__getitem__,
+                                                       help="Use recent licensed-generation patterns or the published generation plan.")
+                carbon_price = st.number_input("Carbon price (TRY/kg CO₂, combined only)", min_value=0.0, value=5.0,
+                                               help="Weight assigned to estimated CO₂ when the combined objective is selected.")
                 advanced = st.columns(3)
                 step_min = advanced[0].selectbox("Candidate step (minutes)", [5, 15, 30, 60], index=1,
                                                  help="Time between candidate start times considered by the scheduler.")
@@ -313,6 +336,9 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                                                        help="Extra runtime reserved during planning, without changing historical scoring duration.")
                 plan_hour = advanced[2].number_input("Assumed KGÜP publication hour", 0, 23, 23,
                                                      help="Conservative local publication-hour assumption for the generation plan.")
+            st.caption("Energy basis: " + energy_label(energy) + " · See Advanced to change assumptions.")
+            benchmark_ready = (profile_kind != "benchmark"
+                               or render_benchmark_availability(benchmark, energy, setting_label))
             submitted = (st.button("Run strategy comparison", type="primary", key=f"run_{profile_kind}_comparison",
                                    disabled=not benchmark_ready)
                          if profile_kind != "measured"
@@ -365,57 +391,60 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                     job_description = (f"Estimated · {TASK_LABELS[params['job']]} · {metadata['request_count']} requests"
                                        f" × {metadata['prompt_tokens_per_request']} input tokens")
                     st.warning("These scheduling outcomes use predicted runtime and energy, not measurements of this job. Deadlines are simulated, not guaranteed.")
+                    render_estimated_warnings(metadata)
                 elif profile_kind == "benchmark":
                     job_description = (f"Benchmark estimate · {TASK_LABELS[params['job']]} · "
                                        f"{metadata['request_count']} requests")
                     st.warning("These outcomes use benchmark-based runtime and energy estimates. "
                                "Energy is inferred from reference-task power, not measured for this job. "
-                               "Deadlines are simulated, not guaranteed.")
+                               "Deadlines are simulated, not guaranteed. Benchmark overhead is excluded; these are not net savings.")
                 else:
                     job_description = f"Measured · {job_label(params['job'])} × {params['size']}"
                 st.caption(f"Results: {source.label} · {job_description} · {params['first_day']} to {params['last_day']} · {energy_label(params['energy'])} · {OBJECTIVE_LABELS[params['objective']]} · {CARBON_LABELS[params['carbon_info']]}")
                 st.caption(f"Run ID: {metadata['run_id']} · Results remain tied to the last submitted parameters, not unsaved form edits.")
-                if profile_kind == "estimated":
-                    render_estimated_preview(metadata["estimated_rows"], metadata, setting_label)
-                elif profile_kind == "benchmark":
-                    render_benchmark_preview(metadata, params["energy"], setting_label)
-                with st.expander("Submitted run parameters and data fingerprints"):
-                    st.json(json.loads(json.dumps(metadata, default=str)))
                 objective_unit = "kg CO₂" if params["objective"] == "carbon" else "TRY"
                 st.subheader("Strategy totals")
                 st.caption(f"Goal: {OBJECTIVE_LABELS[params['objective']]} ({objective_unit}).")
                 shown = summary.reset_index()
                 shown["Strategy"] = shown.strategy.map(STRATEGY_LABELS)
                 best = best_feasible_strategy(shown)
+                metrics = [("cost_tl", "cost", "Electricity cost"),
+                           ("carbon_kg", "carbon", "Estimated CO₂"),
+                           ("energy_kwh", "energy", "Energy used")]
+                scales = {field: result_scale(shown[field], metric) for field, metric, _ in metrics}
+                baseline = shown.loc[shown.strategy == "immediate"].iloc[0]
+                st.caption(f"Totals for {int(baseline.days)} simulated job arrivals "
+                           f"({params['first_day']} to {params['last_day']}). "
+                           "A historical sample, not a forecast of future savings.")
                 if best is None:
                     st.warning("No non-oracle strategy met every deadline in this run.")
                 else:
                     st.success(f"{best.Strategy} had the lowest historical simulation objective among strategies "
                                "that met every deadline, excluding the hindsight reference.")
-                    st.markdown("Compared with running immediately: " + "; ".join([
-                        savings_phrase(best.cost_tl_saving_pct, "electricity cost"),
-                        savings_phrase(best.carbon_kg_saving_pct, "estimated CO₂"),
-                        savings_phrase(best.energy_kwh_saving_pct, "energy use"),
-                    ]) + ".")
                     cards = st.columns(4)
-                    for card, title, field in zip(cards[:3], ["Cost saving", "CO₂ indicator saving", "Energy saving"], ["cost_tl_saving_pct", "carbon_kg_saving_pct", "energy_kwh_saving_pct"]):
-                        value = best[field]
-                        card.metric(title, f"{value:.2f}%" if pd.notna(value) else "N/A",
-                                    help="Relative to running immediately at full speed; negative means an increase.")
+                    for card, (field, _, title) in zip(cards[:3], metrics):
+                        factor, unit = scales[field]
+                        value, reference = best[field] * factor, baseline[field] * factor
+                        delta = reference - value
+                        card.metric(title, f"{quantity(value)} {unit}")
+                        card.caption(f"Immediate: {quantity(reference)} {unit}")
+                        difference = (f"{quantity(abs(delta))} {unit} " + ("less" if delta > 0 else "more")
+                                      if delta else "No difference")
+                        card.caption(difference + " · " + savings_phrase(best[f"{field}_saving_pct"], title.lower()))
                     cards[3].metric("Deadlines met", f"{int(best.days - best.missed)}/{int(best.days)}",
                                     help="Jobs completed within the requested window, out of simulated days.")
                 if shown.missed.gt(0).any():
                     st.warning("Some jobs missed deadlines. Their costs are still included in totals; do not treat those strategies as feasible recommendations.")
-                a, b, c = st.columns(3)
-                with a:
-                    st.altair_chart(strategy_chart(shown, "cost_tl", "Cost (TRY)"), width="stretch")
-                with b:
-                    st.altair_chart(strategy_chart(shown.assign(carbon_g=shown.carbon_kg * 1000), "carbon_g", "CO₂ indicator (g)"), width="stretch")
-                with c:
-                    st.altair_chart(strategy_chart(shown.assign(energy_wh=shown.energy_kwh * 1000), "energy_wh", "Energy (Wh)"), width="stretch")
+                with st.expander("Compare all six strategies", expanded=True):
+                    columns = st.columns(3)
+                    for column, (field, _, title) in zip(columns, metrics):
+                        factor, unit = scales[field]
+                        scaled = shown.assign(display_value=shown[field] * factor)
+                        column.altair_chart(strategy_chart(scaled, "display_value", f"{title} ({unit})"), width="stretch")
                 summary_ui = shown.assign(energy_wh=shown.energy_kwh * 1000, carbon_g=shown.carbon_kg * 1000)[["Strategy", "days", "missed", "cost_tl", "carbon_g", "energy_wh", "objective", "cost_tl_saving_pct", "carbon_kg_saving_pct", "energy_kwh_saving_pct", "objective_saving_pct"]].rename(columns={"days": "Days", "missed": "Missed", "cost_tl": "Cost (TRY)", "carbon_g": "CO₂ (g)", "energy_wh": "Energy (Wh)", "objective": "Objective", "cost_tl_saving_pct": "Cost saving (%)", "carbon_kg_saving_pct": "CO₂ saving (%)", "energy_kwh_saving_pct": "Energy saving (%)", "objective_saving_pct": "Objective saving (%)"})
-                st.dataframe(summary_ui.rename(columns={"Objective": f"Objective ({objective_unit})"}).round(4), hide_index=True)
-                st.caption("Savings are relative to Immediate; negative values are increases.")
+                with st.expander("Strategy totals and percentages (table)"):
+                    st.dataframe(summary_ui.rename(columns={"Objective": f"Objective ({objective_unit})"}).round(4), hide_index=True)
+                    st.caption("Savings are relative to Immediate; negative values are increases.")
                 st.subheader("Daily scheduling decisions")
                 chosen = st.selectbox("Arrival date in results", sorted(days.day.unique()), key=f"result_day_{metadata['run_id']}")
                 daily = days.loc[days.day == chosen].copy()
@@ -428,34 +457,61 @@ def render_simulation_tab(market, source, profiles, market_version, profile_vers
                 base = alt.Chart(timeline).encode(y=alt.Y("strategy:N", sort=STRATEGY_ORDER, title=None))
                 colors = alt.Color("strategy:N", scale=alt.Scale(domain=STRATEGY_ORDER, range=STRATEGY_COLORS), legend=None)
                 tips = [alt.Tooltip("strategy:N", title="Strategy"), "GPU:N", alt.Tooltip("start_local:N", title="Local start"), alt.Tooltip("end_local:N", title="Local end"), alt.Tooltip("deadline_met:N", title="Deadline met")]
-                bars = base.mark_bar(size=14).encode(x=alt.X("start_h:Q", title="Hours after arrival", scale=alt.Scale(domain=[0, max(float(params["window_hours"]), float(timeline.end_h.max()))])), x2="end_h:Q", color=colors, tooltip=tips)
+                time_domain = [0, max(float(params["window_hours"]), float(timeline.end_h.max()))]
+                bars = base.mark_bar(size=14).encode(x=alt.X("start_h:Q", title="Hours after arrival", scale=alt.Scale(domain=time_domain)), x2="end_h:Q", color=colors, tooltip=tips)
                 points = base.mark_point(filled=True, size=55).encode(x="start_h:Q", color=colors, tooltip=tips)
                 limit = alt.Chart(pd.DataFrame({"deadline_h": [params["window_hours"]]})).mark_rule(color="#f59e0b", strokeDash=[5, 4], strokeWidth=2).encode(x="deadline_h:Q", tooltip=[alt.Tooltip("deadline_h:Q", title="Deadline (hours after arrival)")])
-                st.caption(f"Timeline · arrival {arrival:%d %b %H:%M} · deadline {deadline:%d %b %H:%M}. Dots mark starts; dashed line marks deadline.")
+                if best is not None:
+                    decision = daily.loc[daily.strategy == best.Strategy].iloc[0]
+                    st.markdown(f"**{best.Strategy}:** start {decision.start:%d %b %H:%M:%S}, "
+                                f"finish {decision.end:%d %b %H:%M:%S}, "
+                                f"{setting_label(decision.setting)}.")
+                    st.caption("The best strategy above is selected over the whole date range. "
+                               "It need not win on every individual day. The dotted guide in the charts marks its start.")
+                st.caption(f"Arrival {arrival:%d %b %H:%M} · deadline {deadline:%d %b %H:%M}. "
+                           "Dots show start times even when the jobs are too short to see clearly.")
                 st.altair_chart((bars + points + limit).properties(height=235), width="stretch")
-                with st.expander("Decision context: information at arrival vs. hindsight"):
-                    st.caption("Compare what was known or estimated at arrival with historical values used for scoring.")
-                    context_profile = submitted_profile(source, profile_version, params, metadata)
-                    context = context_data(market, market_version, context_profile, chosen, params)
-                    context["Local hour"] = context.timestamp.dt.strftime("%d %b %H:%M")
-                    a, b = st.columns(2)
-                    for column, fields, title in ((a, ["price_at_arrival", "price_actual"], "Price (TRY/kWh)"),
-                                                   (b, ["carbon_at_arrival", "carbon_actual"], "CO₂ indicator (kg/kWh)")):
-                        signals = context[["hours_after_arrival", "Local hour", *fields]].rename(columns={fields[0]: "At arrival", fields[1]: "Hindsight (scoring)"})
-                        signals = signals.melt(id_vars=["hours_after_arrival", "Local hour"], var_name="Series", value_name="Value")
-                        chart = alt.Chart(signals).mark_line(point=True).encode(
-                            x=alt.X("hours_after_arrival:Q", title="Hourly interval start (hours after arrival)"),
-                            y=alt.Y("Value:Q", title=title),
-                            color=alt.Color("Series:N", scale=alt.Scale(domain=["At arrival", "Hindsight (scoring)"], range=["#38bdf8", "#64748b"]), title=None),
-                            tooltip=["Local hour:N", "Series:N", alt.Tooltip("Value:Q", format=".5g")],
-                        ).properties(height=250)
-                        column.altair_chart(chart, width="stretch")
-                    st.caption("Each point describes the corresponding hourly interval. The final interval may be only partly inside the deadline window.")
+                st.markdown("**Price and carbon during this time window**")
+                st.caption("The scheduler compares the full execution interval and GPU settings, not just the cheapest hour. "
+                           "Arrival-time signals guide decisions; hindsight is used for scoring.")
+                context_profile = submitted_profile(source, profile_version, params, metadata)
+                context = context_data(market, market_version, context_profile, chosen, params)
+                context["Local hour"] = context.timestamp.dt.strftime("%d %b %H:%M")
+                a, b = st.columns(2)
+                for column, fields, title in ((a, ["price_at_arrival", "price_actual"], "Price (TRY/kWh)"),
+                                               (b, ["carbon_at_arrival", "carbon_actual"], "CO₂ indicator (kg/kWh)")):
+                    signals = context[["hours_after_arrival", "Local hour", *fields]].rename(columns={fields[0]: "At arrival", fields[1]: "Hindsight (scoring)"})
+                    signals = signals.melt(id_vars=["hours_after_arrival", "Local hour"], var_name="Series", value_name="Value")
+                    chart = alt.Chart(signals).mark_line(interpolate="step-after", point=True).encode(
+                        x=alt.X("hours_after_arrival:Q", title="Hours after arrival",
+                                scale=alt.Scale(domain=time_domain)),
+                        y=alt.Y("Value:Q", title=title),
+                        color=alt.Color("Series:N", scale=alt.Scale(domain=["At arrival", "Hindsight (scoring)"], range=["#38bdf8", "#64748b"]), title=None),
+                        tooltip=["Local hour:N", "Series:N", alt.Tooltip("Value:Q", format=".5g")],
+                    ).properties(height=250)
+                    if best is not None:
+                        start_h = timeline.loc[timeline.strategy == best.Strategy, "start_h"].iloc[0]
+                        guide = alt.Chart(pd.DataFrame({"start_h": [start_h]})).mark_rule(
+                            color="#f59e0b", strokeDash=[3, 3], strokeWidth=2,
+                        ).encode(x=alt.X("start_h:Q", scale=alt.Scale(domain=time_domain)),
+                                 tooltip=[alt.Tooltip("start_h:Q", title="Selected strategy start (hours)")])
+                        chart = chart + guide
+                    column.altair_chart(chart, width="stretch")
+                st.caption("Each point describes the corresponding hourly interval. The final interval may be only partly inside the deadline window.")
                 # Preserve timezone in CSV; render local timestamps explicitly in the table.
                 for col in ("start", "end", "deadline"):
                     daily[col] = daily[col].dt.strftime("%Y-%m-%d %H:%M:%S")
                 daily_ui = daily.assign(setting=daily.setting.map(setting_label), energy_wh=daily.energy_kwh*1000, carbon_g=daily.carbon_kg*1000).drop(columns=["energy_kwh", "carbon_kg"]).rename(columns={"day": "Arrival date", "strategy": "Strategy", "start": "Start (local)", "end": "End (local)", "setting": "GPU setting", "duration_s": "Runtime (s)", "cost_tl": "Cost (TRY)", "carbon_g": "CO₂ (g)", "energy_wh": "Energy (Wh)", "objective": "Objective", "deadline_met": "Deadline met", "deadline": "Deadline (local)"})
-                st.dataframe(daily_ui.rename(columns={"Objective": f"Objective ({objective_unit})"}).round(5), hide_index=True)
+                st.dataframe(daily_ui[["Strategy", "Start (local)", "End (local)", "GPU setting", "Deadline met"]],
+                             hide_index=True)
+                with st.expander("Daily results (all metrics)"):
+                    st.dataframe(daily_ui.rename(columns={"Objective": f"Objective ({objective_unit})"}).round(5), hide_index=True)
+                if profile_kind == "estimated":
+                    render_estimated_preview(metadata["estimated_rows"], metadata, setting_label)
+                elif profile_kind == "benchmark":
+                    render_benchmark_preview(metadata, params["energy"], setting_label)
+                with st.expander("Submitted parameters and data fingerprints"):
+                    st.json(json.loads(json.dumps(metadata, default=str)), expanded=False)
                 a, b, c = st.columns(3)
                 export_identity = {"run_id": metadata["run_id"], "profile_source_id": source_id, "profile_kind": profile_kind}
                 if profile_kind == "estimated":
@@ -523,12 +579,38 @@ def render_assumptions():
         """)
 
 
+def render_welcome():
+    st.title("CO₂RE")
+    st.markdown("### GPU jobs, at the right time and speed")
+    st.write("Electricity prices and the carbon intensity of the grid change throughout the day. "
+             "A GPU job that can wait may cost less or use electricity with lower estimated carbon emissions "
+             "if it starts later or runs at a different GPU speed.")
+    st.write("CO₂RE lets you compare those choices while keeping a deadline in mind.")
+    st.divider()
+    columns = st.columns(3)
+    for column, heading, description in zip(
+        columns,
+        ["Electricity market", "GPU measurements", "Scheduling comparison"],
+        ["See when electricity was cheaper or the grid cleaner.",
+         "Compare measured execution time and energy at different GPU speeds.",
+         "Choose a job and deadline, then compare scheduling strategies using historical data."],
+    ):
+        with column.container(border=True):
+            st.subheader(heading)
+            st.write(description)
+            
+    if st.button("Get started", key="dashboard_start", type="primary"):
+        st.session_state["dashboard_started"] = True
+        st.rerun()
+
+
 def main():
     st.set_page_config(page_title="CO₂RE | Energy-aware GPU scheduling", layout="wide")
+    if not st.session_state.get("dashboard_started", False):
+        render_welcome()
+        return
     st.title("CO₂RE")
-    st.markdown("**Carbon- and Price-Aware GPU Job Scheduling with Power Capping**")
-    st.info("Explore when GPU work could run more cheaply or with lower estimated CO₂. "
-            "Historical research prototype — no live GPU control or job execution.")
+    st.caption("Historical GPU scheduling research · no live GPU control or job execution")
     st.sidebar.header("CO₂RE · Research data")
     source_id = st.sidebar.selectbox("Measured configuration", list(PROFILE_SOURCES),
                                      format_func=lambda value: f"{PROFILE_SOURCES[value].gpu} ({value.upper()})",
@@ -548,7 +630,7 @@ def main():
     st.sidebar.metric("Measured workloads", profiles.job.nunique())
     st.sidebar.caption("All times are local to Türkiye (Europe/Istanbul).")
 
-    market_tab, gpu_tab, simulation_tab = st.tabs(["Market data", "GPU profiles", "Scheduling comparison"])
+    market_tab, gpu_tab, simulation_tab = st.tabs(["Market data", "GPU profiles", "Scheduling comparison"], default="Scheduling comparison", key="dashboard_tabs")
     with market_tab:
         render_market_tab(market)
     with gpu_tab:
