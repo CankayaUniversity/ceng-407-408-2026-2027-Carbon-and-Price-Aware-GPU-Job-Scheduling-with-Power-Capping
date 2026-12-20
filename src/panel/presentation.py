@@ -1,6 +1,8 @@
 """Display-only helpers for the research dashboard; internal IDs stay stable."""
 from __future__ import annotations
 
+import math
+
 import pandas as pd
 
 JOB_LABELS = {
@@ -72,3 +74,78 @@ def savings_phrase(value, metric: str) -> str:
     if abs(value) < 0.05:
         return f"{metric}: no change at displayed precision"
     return f"{abs(value):.1f}% {'lower' if value > 0 else 'higher'} {metric}"
+
+
+def annual_hourly_market(market: pd.DataFrame, year: int) -> pd.DataFrame:
+    """Mean historical price and estimated carbon by local clock hour.
+
+    No missing hours are imputed: counts describe the observations behind each
+    mean, including partial years. The canonical market frame is untouched.
+    """
+    local = market.index.tz_convert("Europe/Istanbul")
+    frame = market.loc[local.year == year, ["price", "ci"]].copy()
+    frame["hour"] = local[local.year == year].hour
+    frame["price"] *= 1000  # TRY/kWh -> TRY/MWh, for display only.
+    result = frame.groupby("hour").agg(
+        price=("price", "mean"), carbon=("ci", "mean"),
+        price_count=("price", "count"), carbon_count=("ci", "count"),
+    ).reindex(range(24)).reset_index()
+    counts = ["price_count", "carbon_count"]
+    result[counts] = result[counts].fillna(0).astype(int)
+    return result
+
+
+def result_scale(values: pd.Series, metric: str) -> tuple[float, str]:
+    """Choose one display unit for every strategy; never scale job counts."""
+    largest = values.abs().max()
+    if metric == "cost":
+        return (100, "kuruş") if largest < 1 else (1, "TRY")
+    if metric == "carbon":
+        return (1000, "g CO₂") if largest < 1 else (1, "kg CO₂")
+    if metric == "energy":
+        return (1000, "Wh") if largest < 1 else (1, "kWh")
+    raise ValueError("Unknown result metric")
+
+
+def quantity(value: float) -> str:
+    """Show small non-zero quantities without rounding them to zero."""
+    return f"{value:,.4g}" if pd.notna(value) else "N/A"
+
+
+def comparison_change(value: float, reference: float, unit: str) -> tuple[str, str, str]:
+    """Return a signed display delta, colour policy and absolute comparison.
+
+    A decrease in cost, energy, carbon or runtime is beneficial. Percentages
+    require a positive baseline; zero/negative baselines use absolute changes.
+    """
+    if not math.isfinite(value) or not math.isfinite(reference):
+        return "Comparison unavailable", "off", "Comparison unavailable"
+    change = value - reference
+    if change == 0:
+        return "No change", "off", "Same as reference"
+    color = "red" if change > 0 else "green"
+    magnitude = quantity(abs(change))
+    direction = "more" if change > 0 else "less"
+    detail = f"{magnitude} {unit} {direction}"
+    if reference <= 0:
+        return detail, color, "Percentage unavailable for this comparison."
+    percent = abs(change / reference * 100)
+    if not math.isfinite(percent) or percent == 0:
+        return detail, color, "Percentage unavailable for this comparison."
+    formatted = f"{percent:.1f}" if percent >= 0.1 else f"{percent:.2g}"
+    return f"{formatted}% {'higher' if change > 0 else 'lower'}", color, detail
+
+
+def hourly_carbon_error(context: pd.DataFrame) -> tuple[float, int]:
+    """Unweighted MAE in g CO₂/kWh across finite paired hourly estimates.
+
+    Each hourly observation counts once, including the last partial interval.
+    This is a local comparison with historical grid estimates, not a global
+    model validation or a direct measurement of emitted carbon.
+    """
+    pair = context[["carbon_at_arrival", "carbon_actual"]].replace(
+        [float("inf"), -float("inf")], float("nan")
+    ).dropna()
+    if pair.empty:
+        return float("nan"), 0
+    return float((pair.carbon_at_arrival - pair.carbon_actual).abs().mean() * 1000), len(pair)

@@ -1,5 +1,6 @@
 import csv
 import json
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -431,3 +432,55 @@ def test_too_large_sample_is_rejected(fake_server, tmp_path):
     with pytest.raises(SystemExit):
         run_benchmark.main(["--task", "summarize", "--input", str(job_file(tmp_path, 5)),
                             "--server-url", fake_server, "--sample-size", "6"])
+
+
+@pytest.mark.parametrize("count_tokens", [True, False])
+def test_benchmark_output_imports_into_panel(fake_server, tmp_path, monkeypatch, count_tokens):
+    """Verify that the panel accepts the actual benchmark CLI output."""
+    monkeypatch.setitem(SERVER, "count_tokens", count_tokens)
+    out = tmp_path / "out"
+
+    assert run_benchmark.main([
+        "--task", "summarize",
+        "--input", str(job_file(tmp_path)),
+        "--server-url", fake_server,
+        "--sample-size", "8",
+        "--setting", "full",
+        "--out-dir", str(out),
+    ]) == 0
+
+    result_path = next(out.glob("benchmark_summarize_*.json"))
+    panel_dir = Path(__file__).resolve().parents[2] / "panel"
+
+    # Isolate the benchmark and panel profiler imports.
+    code = """
+import json
+import math
+import sys
+from pathlib import Path
+
+from benchmark_profiles import read_benchmark, benchmark_schedule_profile
+
+raw = Path(sys.argv[1]).read_bytes()
+original = json.loads(raw)
+parsed = read_benchmark(raw)
+
+assert parsed["request_count"] == original["requests"]
+assert parsed["benchmark_method"] == original["method"]
+assert parsed["benchmark_setting"] == "full"
+
+for basis, column in (("wall", "energy_wh"), ("marginal", "above_idle_wh")):
+    profile = benchmark_schedule_profile(parsed["benchmark_rows"], basis)
+    assert len(profile) == len(original["settings"])
+    for row in original["settings"]:
+        setting = "full" if row["setting"] == "full" else "lgc_" + row["setting"]
+        assert math.isclose(profile.loc[setting, "duration_s"], row["duration_s"])
+        assert math.isclose(profile.loc[setting, "energy_kwh"], row[column] / 1000)
+"""
+
+    subprocess.run(
+        [sys.executable, "-c", code, str(result_path)],
+        cwd=panel_dir,
+        check=True,
+        timeout=60,
+    )

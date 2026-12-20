@@ -13,6 +13,7 @@ For project documentation, planning, and research details, see the [Project Wiki
 | [`src/data_pipeline/`](src/data_pipeline/README.md) | EPİAŞ electricity market and carbon intensity data pipeline |
 | [`src/simulation/`](src/simulation/README.md) | Historical simulation and scheduling strategy evaluation |
 | [`src/job_profiler/`](src/job_profiler/README.md) | Token-based job duration and energy estimation |
+| [`src/job_benchmark/`](src/job_benchmark/README.md) | Sample-based duration and energy estimation for new LLM jobs |
 | [`src/panel/`](src/panel/README.md) | Interactive Streamlit dashboard |
 | [`data/processed/`](data/processed/) | Processed historical market datasets |
 | [`notebooks/`](notebooks/) | Exploratory data analysis and research notebooks |
@@ -53,7 +54,7 @@ python -m streamlit run src/panel/app.py
 
 Open `http://localhost:8501` in your browser.
 
-Explore historical market data, measured GPU profiles, and comparisons between six scheduling strategies. No GPU, smart plug, or EPİAŞ credentials are required.
+Explore historical market data, measured GPU profiles, and comparisons between six scheduling strategies. PC-1 also supports token-based estimates and importing a previously generated job benchmark JSON. No GPU, smart plug, or EPİAŞ credentials are required to use the dashboard.
 
 ### Historical Simulation
 
@@ -70,6 +71,10 @@ python src/job_profiler/job_profiler.py predict --model src/job_profiler/co2re_j
 ```
 
 See the [job profiler documentation](src/job_profiler/README.md) for training, prediction, validation, and model limitations.
+
+### Quick Job Benchmark
+
+The [job benchmark](src/job_benchmark/README.md) estimates a new LLM batch from sampled requests using a running llama-server and the matching GPU profile. Generate the result with `--setting` to include per-setting duration and energy estimates. Import the resulting JSON in the dashboard as described in the [panel documentation](src/panel/README.md#using-a-sample-measurement).
 
 ### Data Pipeline
 
@@ -96,6 +101,7 @@ python .github/scripts/run_component_tests.py data-pipeline
 python .github/scripts/run_component_tests.py panel
 python .github/scripts/run_component_tests.py simulation
 python .github/scripts/run_component_tests.py job-profiler
+python .github/scripts/run_component_tests.py job-benchmark
 python .github/scripts/run_component_tests.py measurement
 ```
 

@@ -2,6 +2,7 @@
 import streamlit as st
 
 from estimated_profiles import estimate_rows, read_model, scheduler_profile
+from benchmark_profiles import benchmark_schedule_profile
 from profile_sources import file_version
 from simulation_adapter import decision_context, load_profile, run_comparison
 
@@ -47,4 +48,6 @@ def submitted_profile(source, version, params, metadata):
     """Recover the profile used by the last submitted comparison."""
     if metadata.get("profile_kind", "measured") == "estimated":
         return estimated_schedule_profile(metadata["estimated_rows"], params["energy"])
+    if metadata.get("profile_kind") == "benchmark":
+        return benchmark_schedule_profile(metadata["benchmark_rows"], params["energy"])
     return measured_schedule_profile(source.path, version, params["job"], params["energy"], params["size"])
